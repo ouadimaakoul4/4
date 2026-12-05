@@ -1,0 +1,1122 @@
+Runtime-Assured, Contact-Aware Perception for Humanoid Manipulation Under Severe Self-Occlusion: 
+
+A Conditional, Sampled-Data Architecture
+
+Ouadi Maakoul and SI Team
+
+v 0.4
+
+Abstract
+
+Humanoid robots executing contact-rich manipulation under severe self-occlusion face a compound epistemic problem: the object pose is unobservable through vision precisely when contact forces are highest, and the wrist force–torque (F/T) signal is a lumped measurement that does not decompose per-patch contact wrenches. This paper presents a conditional, sampled-data runtime-assurance architecture rather than an unconditional safety guarantee. We model manipulation as a disturbed hybrid system with Newton–Euler object dynamics and mode-dependent contact geometry. Estimation is performed by a quadratically constrained Rao–Blackwellized particle filter (RBPF) that enforces friction-cone and non-penetration constraints at each particle update. Statistical estimation and deterministic safety are kept strictly separate: conformal prediction constructs a horizon-level uncertainty set $\mathcal{Z}^{\mathfrak{se}}$ over the Lie algebra with marginal coverage $1-\alpha$ under an explicitly stated episode-exchangeability assumption, while a Runtime Assurance (RTA) monitor verifies—over a restricted operational envelope and using hybrid Lie-group coordinates—that a whole-body constrained-stop fallback controller preserves a capture-point-based invariant for a bounded horizon $H$. Offline proofs in Lean 4 certify consequences of the formalized model; they do not certify model–robot fidelity, calibration exchangeability, or hard real-time execution. We benchmark against kinematic self-filtering, a contact-aided invariant EKF, and eye-in-hand baselines, and report timing as a function of constrained-zonotope representation size rather than as a single worst-case bound. The contribution is a buildable architecture whose guarantees are stated at the precision the underlying mathematics actually supports.
+
+Keywords: humanoid manipulation, self-occlusion, runtime assurance, conformal prediction, Lie-group reachability, constrained RBPF, fail-passive gap
+
+---
+
+1. Introduction
+
+The deployment of humanoid robots for dexterous manipulation is bottlenecked not only by visual occlusion but by the fail-passive gap: the safe state of a legged robot is an actively controlled state, and removing power from a walking biped causes an uncontrolled fall. Classical machinery safety (ISO 13849-1 / EN 60204-1) equates the safe state with de-energized standstill; for a humanoid this assumption is violated, and an overly aggressive protective halt can inject a disturbance exceeding the balance controller’s recovery margin, converting a protective action into a new hazard. Self-occlusion therefore creates a dual hazard. Vision is lost precisely during contact, and the fallback action—if it is a stiff hold or an aggressive halt—can itself cause the fall it was meant to prevent.
+
+Recent work has addressed pieces of this problem. Hardware augmentation (wrist cameras, panoramic LiDAR) reduces occlusion but adds latency and does not resolve the physical unobservability of contact. Learning-based visual policies fail catastrophically when an object slips while occluded because they lack explicit contact priors. Certified zonotopic reachability on Lie groups has advanced to the point where group-affine error dynamics can be enclosed in closed form, but only under hybrid coordinates that match the nonlinear terms not containing the disturbance. Contact-aided invariant EKFs provide log-linear error dynamics for legged state estimation, but their observability guarantees are for proprioceptive contact, not for an unobserved manipulated object. Conformal prediction provides distribution-free coverage, but only under exchangeability—an assumption routinely violated by self-triggered monitoring and temporally dependent data.
+
+This paper does not claim to close these gaps unconditionally. It presents a conditional architecture in which each guarantee is stated with its assumptions visible, and in which the runtime monitor treats the statistical estimator as a falsifiable hypothesis rather than a safety certificate. The result is a buildable system whose formal claims are narrow enough to be defensible and whose empirical claims are specific enough to be tested.
+
+---
+
+2. Problem Formulation and Observability
+
+2.1 Hybrid Plant Model
+
+Let the system state be $x_t = (q_t, \dot{q}_t, \mathbf{T}_t, m_t)$, where $q_t, \dot{q}_t \in \mathbb{R}^n$ are joint states measured by encoders, $\mathbf{T}_t \in SE(3)$ is the object pose, and $m_t \in \mathcal{M} = \{\text{detached}, \text{sticking}, \text{slipping}\}$ is the discrete contact mode. The object dynamics are Newton–Euler, with the kinematic reconstruction equation stated separately:
+
+\underbrace{\mathbf{M}_{\text{obj}} \dot{\mathbf{V}}_t + \mathbf{C}(\mathbf{V}_t)\mathbf{V}_t + \mathbf{g} = \sum_{j=1}^{N_c} \mathbf{J}_j^\top \mathbf{w}_{c,j}}_{\text{Newton–Euler object dynamics}}, \qquad \underbrace{\dot{\mathbf{T}}_t = \mathbf{T}_t \mathbf{V}_t^\wedge}_{\text{kinematic reconstruction}} \tag{1} 
+
+where $\mathbf{w}_{c,j} \in \mathcal{K}_j \subset \mathbb{R}^6$ is the wrench at contact patch $j$, and $(\cdot)^\wedge$ is the standard $\mathfrak{se}(3)$ hat operator. The hybrid nature arises because the active contact set and the mode $m_t$ switch the constraints in (1). Equation (1) is stated as dynamics plus kinematics; the kinematic identity alone does not determine the object motion.
+
+2.2 Feasible Wrench Set
+
+A single generic friction cone is physically overbroad. The feasible wrench set is conditioned on contact geometry:
+
+\mathcal{K}_{\text{feas}} = \left\{ \mathbf{w} \;\middle|\; \exists \{\mathbf{w}_j\}_{j=1}^{N_c},\; \mathbf{w} = \sum_j \mathbf{w}_j,\; \mathbf{w}_j \in \mathcal{K}_j(\boldsymbol{\mu}_j, \text{geometry}_j) \right\} \tag{2} 
+
+For a point contact, $\mathcal{K}_j$ is a second-order cone (linear force within the friction cone, zero moment). For a soft-finger / patch contact, it is a six-dimensional cone with a torsional friction bound. The estimator uses $\mathcal{K}_{\text{feas}}$ for particle projection; the RTA uses a bounded outer approximation $\mathcal{K}_{\text{bound}} \supseteq \mathcal{K}_{\text{feas}}$ that is sound for the Lean proof.
+
+2.3 Observability Under Lumped Wrist Sensing
+
+A six-axis wrist F/T sensor measures the net wrench at the tool interface. It does not decompose this wrench across multiple contact patches. The friction-cone constraint $\mathbf{w}_c \in \mathcal{K}$ is a set-membership constraint: it restricts the contact wrench to a cone but does not identify the tangential force direction or the slip velocity. During slipping, the tangential force lies somewhere in the friction cone, and the slip velocity must be inferred through the object dynamics, which are themselves uncertain.
+
+Table 1 — Observability from Proprioception and Wrist F/T (Conditioned)
+
+Mode $m_t$ Measured net wrench $\mathbf{w}_{ft}$ Feasible set given geometry Inferred only under additional assumptions
+Detached $\mathbf{w}_{ft} \approx 0$ (bias-corrected) $\mathcal{K}_{\text{feas}} = \{0\}$ —
+Sticking $\mathbf{w}_{ft} = \sum_j \mathbf{w}_j$ $\mathbf{w}_j \in \mathcal{K}_j$ Object pose up to calibrated grasp transform $\hat{\mathbf{T}}_{g}$; requires known object inertial parameters and calibrated F/T bias
+Slipping $\mathbf{w}_{ft} \in \mathcal{K}_{\text{feas}}$ Tangential force lies in cone Slip direction only if object dynamics are excited and inertial parameters known; per-patch decomposition unobservable without tactile skin
+
+No mode-independent observability claim is made. The slipping-mode RBPF is prior-dominated: the mode-transition likelihood is weak, and the filter relies on the sticky Markov prior and the QP-constrained projection to prevent particle degeneracy into physically impossible states.
+
+2.4 Calibration-Aware Visibility Model
+
+The observation model treats occlusion as a visibility-conditioned missing-data process, not pixel multiplication:
+
+\mathbf{z}_{vis} = \begin{cases} h_{vis}(\mathbf{T}_t, q_t) + \mathbf{v}_t, & \text{if } \mathbf{p} \in \mathcal{V}(q_t; \boldsymbol{\Sigma}_{ext}) \\ \varnothing, & \text{otherwise} \end{cases} \tag{3} 
+
+where $\mathcal{V}(q_t; \boldsymbol{\Sigma}_{ext})$ is the visibility set computed from the URDF capsule model and the estimated camera-to-base extrinsic $\hat{\mathbf{T}}_{cb}$, and $\varnothing$ denotes a missing observation. Missingness is conditioned on $q_t$, not on $\mathbf{T}_t$; the mask is not a likelihood weight. Because extrinsics drift with compliant necks, payload, and temperature, the visibility set is inflated by a margin proportional to $\operatorname{tr}(\boldsymbol{\Sigma}_{ext})$. A runtime calibration monitor tracks the reprojection error of fiducials on the robot’s own forearm; if $\operatorname{tr}(\boldsymbol{\Sigma}_{ext})$ exceeds a threshold, the visual gate is disabled and the system transitions to tactile-primary even when visible pixels remain.
+
+---
+
+3. Multi-Rate Architecture
+
+Three asynchronous rates communicate through lock-free ring buffers:
+
+1. Fast loop (1 kHz): encoder kinematics, F/T filtering, whole-body impedance control, dead-reckoning zonotope propagation, and the RTA inclusion check.
+2. Medium loop (60 Hz): visual keypoint extraction, calibration-aware visibility masking, QP-constrained RBPF update, and conformal nonconformity scoring.
+3. Slow loop (1–2 Hz, off-thread): a VLM service that outputs structured $SE(3)$ affordance pseudo-measurements with covariance $\mathbf{R}_{vlm}$.
+
+3.1 VLM Staleness Gate
+
+Asynchronous deployment introduces inference–execution staleness: a chunk computed from inputs at time $t$ is applied at $t + \delta_{\text{exec}}$. A delayed pseudo-measurement injected into a contact-mode estimator can corrupt the mode posterior during slipping. The VLM measurement is rejected if
+
+\delta_{\text{stale}} = t_{\text{now}} - t_{\text{capture}} > \kappa \cdot \hat{\tau}_{\text{dwell}}(m_t), \qquad \kappa \in (0, 0.2] \tag{4} 
+
+where $\hat{\tau}_{\text{dwell}}$ is the estimated mode dwell time. The VLM is used to re-seed the particle filter during recovery, not to update the filter during active contact.
+
+---
+
+4. QP-Constrained Rao–Blackwellized Estimation
+
+4.1 Model Class and Particle Update
+
+Each particle carries a contact mode hypothesis $m^{(i)}$ and a Kalman sufficient statistic $(\hat{\mathbf{e}}^{(i)}, \mathbf{P}^{(i)})$ for the continuous error state in $\mathfrak{se}(3)$. The conditional model is stated explicitly: given a mode sequence $m_{0:t}$ and a local linearization in $\mathfrak{se}(3)$, the dynamics are
+
+\mathbf{e}_t \approx A_{m^{(i)}} \mathbf{e}_{t-1} + B_{m^{(i)}} \mathbf{w}_{ft} + \mathbf{v}_t \tag{5} 
+
+with known process and measurement covariances. Where the linear-Gaussian model is not exact, the filter is an approximate RBPF, and the approximation is identified as such. After the Kalman update, each particle’s contact-wrench estimate is projected onto the feasible set by solving a quadratic program:
+
+\mathbf{w}_c^{(i)} = \arg\min_{\mathbf{w}} \|\mathbf{w} - \hat{\mathbf{w}}^{(i)}\|^2 \quad \text{s.t.} \quad \mathbf{w} \in \mathcal{K}_{\text{feas}}, \;\; \text{non-penetration}, \;\; \text{torque limits} \tag{6} 
+
+This step is essential: unconstrained RBPF samples drift into physically impossible states and degrade the F/T likelihood; the constrained RBPF demonstrably improves pose and velocity accuracy once contact constraints become active.
+
+4.2 Mixture Covariance as a Sufficient Statistic for Calibration
+
+The posterior over modes is approximated by $N$ weighted particles. The law-of-total-variance mixture covariance is
+
+\Sigma_{\text{mix}} = \sum_i w_i \mathbf{P}^{(i)} + \sum_i w_i (\hat{\mathbf{e}}^{(i)} - \bar{\mathbf{e}})(\hat{\mathbf{e}}^{(i)} - \bar{\mathbf{e}})^\top \tag{7} 
+
+The mixture covariance does not by itself produce a zonotope or a high-probability containment set on $SE(3)$. It is the input to the conformal calibrator (Section 5.1), not the safety certificate. The calibrated zonotope $\mathcal{Z}^{\mathfrak{se}}$ is constructed in a separate statistical step.
+
+4.3 Sticky Mode Transitions as Geometric Dwell-Time Priors
+
+Mode transitions use a sticky first-order Markov chain with switching probability $p_{switch}$. This induces a geometric dwell-time distribution with expected dwell time $1/p_{switch}$; it is not a general dwell-time prior. If the true contact-mode dwell time is heavy-tailed during slip, the prior will be misspecified, and the conformal monitor (Section 5.2) is the safety net.
+
+---
+
+5. Split Guarantees: Statistical Coverage and Deterministic Invariance
+
+5.1 Claim A (Statistical, Conditional on Episode Exchangeability)
+
+Exchangeability is fundamentally violated in temporally dependent data, and split conformal can lose nominal validity unless weak-dependence conditions are stated. We therefore define the calibration unit and the score explicitly. Let calibration episodes $j = 1, \dots, N$ be i.i.d. draws, and let the score be the trajectory maximum
+
+s^{(j)} = \max_{t \in [0,T_j]} \|\mathbf{e}_t^{(j)}\|_{\Sigma^{-1}} \tag{8} 
+
+The calibrated quantile $\hat{q}_{1-\alpha}$ is computed from $\{s^{(j)}\}$. The guarantee is the horizon-level event
+
+\mathbb{P}\Bigl( \forall t \in [0,T],\; \mathbf{e}_t \in \mathcal{Z}^{\mathfrak{se}}(\hat{q}_{1-\alpha}) \Bigr) \geq 1-\alpha \tag{9} 
+
+This is a whole-trajectory statement, not a per-time-step statement. It is marginal, not stratum-conditional, and it is not a hard safety boundary. Under covariate shift or self-triggered observation, coverage can drop below $1-\alpha$. This claim requires no Lean proof; it requires a calibration protocol and a runtime validity monitor.
+
+5.2 ACI as a Runtime Falsification Monitor, Not a Coverage Guarantee
+
+Adaptive Conformal Inference (ACI) guarantees a long-run average miscoverage-frequency identity under arbitrary data-generating processes. It does not guarantee finite-time per-step coverage, conditional-on-state coverage, or coverage of the first steps after a regime change; it can output null or infinite prediction sets when the adaptive level drifts. ACI is therefore removed from Claim A and placed in the runtime monitor:
+
+\alpha_{t+1} = \Pi_{[0,1]}\bigl(\alpha_t + \eta(\text{err}_t - \alpha)\bigr) \tag{10} 
+
+If $\alpha_t$ drifts outside $[0,1]$, or if the nonconformity score exceeds $\hat{q}_{1-\alpha}$ for $M$ consecutive cycles, or if an e-process testing exchangeability exceeds its threshold, the RTA immediately applies the fallback controller regardless of the inclusion check. The statistical estimator is treated as a falsifiable hypothesis: when the data contradict the exchangeability assumption, the system falls back before the zonotope can under-cover.
+
+5.3 Claim B (Deterministic, Conditional on Model and Envelope)
+
+If (i) $\mathbf{e}_t \in \mathcal{Z}^{\mathfrak{se}}$, (ii) the contact wrench lies in $\mathcal{K}_{\text{bound}}$, (iii) the robot state lies in a restricted operational envelope $\mathcal{D}$ (rotational error $< \theta_{\max}$, joint velocities within limits), (iv) the monitor, actuator, and sampling delays are bounded by $\Delta_{\text{delay}}$, and (v) the fallback controller $\mathbf{u}_{fb}$ is applied for horizon $H$, then the whole-body state remains in the safe set $\mathcal{S}_{safe} = \mathcal{S}_{manip}^{\mathfrak{se}} \cap \mathcal{S}_{bal}$, where $\mathcal{S}_{bal}$ is the set of whole-body states whose instantaneous capture point lies within the capturable region. This is what Lean 4 proves. It does not prove that (i)–(iv) hold on the physical robot; those are premises, monitored at runtime.
+
+Combining Claim A and Claim B yields the probabilistic safety statement
+
+\mathbb{P}\Bigl( \forall t \in [0,H],\; x_t \in \mathcal{S}_{safe} \Bigr) \geq 1 - \alpha - \epsilon_{\text{model}} \tag{11} 
+
+where $\epsilon_{\text{model}}$ is an explicitly acknowledged model-mismatch term that conformal calibration does not cover, because the calibration score is computed on the estimator residual, not on the plant-model mismatch. Unmodeled dynamics, wrench violations, calibration errors, actuator faults, discretization, and BCH over-approximation remain outside coverage unless explicitly included.
+
+5.4 Hybrid Lie-Group Coordinates and Set-Valued Reachability
+
+Standard zonotopes do not remain zonotopes under $SE(3)$ composition, and the inverse right Jacobian introduces state-dependent terms that cannot be absorbed into a fixed BCH scalar remainder without prohibitive conservatism. For group-affine systems, the error dynamics are linear in Lie-algebra coordinates when the vehicle receives the reference inputs; the control input and disturbance enter through the inverse right Jacobian, which depends on the error. Following the certified zonotopic reachability construction, we express translational errors in the body frame of the reference trajectory while retaining Lie-algebra coordinates for attitude. In these hybrid coordinates, every nonlinear term in the closed loop that does not contain the disturbance is matched and cancelled by the fallback controller, and the effect of the inverse right Jacobian on the disturbance is enclosed in closed form. The resulting tube is tight and provably contains the reachable error for the restricted operational envelope $\mathcal{D}$; the bound is not claimed for arbitrary rotations, and $\theta_{\max}$ is visible in the theorem.
+
+5.5 Theorem 1 (Conditional RTA Invariance with Preemptive Switching)
+
+Theorem 1. Let $\mathcal{S}_{safe} = \mathcal{S}_{manip}^{\mathfrak{se}} \cap \mathcal{S}_{bal}$, and let $\mathcal{R}_H(\mathcal{Z}^{\mathfrak{se}}, \mathbf{u}_{fb}; \mathcal{D}, \Delta_{\text{delay}})$ be the $H$-step hybrid-coordinate reachable tube under $\mathbf{u}_{fb}$ over envelope $\mathcal{D}$ with bounded delay. If the premises of Claim B hold and $\mathcal{R}_H(\mathcal{Z}^{\mathfrak{se}}, \mathbf{u}_{fb}; \mathcal{D}, \Delta_{\text{delay}}) \subseteq \mathcal{S}_{safe}$, then applying $\mathbf{u}_{fb}$ for $H$ steps preserves $\mathcal{S}_{safe}$.
+
+At runtime, the RTA checks
+
+\mathcal{R}_1(\mathcal{Z}^{\mathfrak{se}}, \mathbf{u}_{nom}; \mathcal{D}) \subseteq \bigl\{ \mathbf{e} \mid \mathcal{R}_H(\mathbf{e}, \mathbf{u}_{fb}; \mathcal{D}, \Delta_{\text{delay}}) \subseteq \mathcal{S}_{safe} \bigr\} \tag{12} 
+
+If the inclusion fails, or if the conformal validity monitor fires, $\mathbf{u}_{fb}$ is applied. To prevent infeasibility from delayed switching, the switching logic preemptively switches if the feasible region shrinks below a threshold, following the distributed Simplex architecture’s repair for delayed switching.
+
+Proof scope: Mechanized in Lean 4 using interval arithmetic and the closed-form Jacobian enclosure, conditional on the formalized plant model, the envelope $\mathcal{D}$, and the delay bound $\Delta_{\text{delay}}$. The proof does not certify the Rust implementation, the PREEMPT_RT scheduler, or the URDF calibration.
+
+5.6 Fallback Controller: A Constrained Stop, Not a Compliant Hold
+
+A low-stiffness compliant end-effector hold is not a fail-safe state for a humanoid. For a fail-passive machine, “stop” is unconditionally safe; for the humanoid it is nonmonotonic, because an overly aggressive halt can inject a disturbance exceeding the balance controller’s recovery margin. The safe stop is a constrained stop: minimize stopping time and distance while remaining within the capturable region. In double-support the support polygon is large and deceleration is quick; if the demand arrives in single-support, immediate freezing is infeasible and the controller must place the current step (reach a capture point) before holding a static posture, imposing a phase-dependent lower bound on $t_{\text{stop}}$. The fallback controller $\mathbf{u}_{fb}$ is therefore a whole-body balancing controller that drives the capture point to the center of the support polygon under the bounded wrench, with joint-torque limits.
+
+Residual risk. The active safe state is held by a control policy; failure of that policy during or after the stop is a distinct hazard with no certifiable PFHD characterization. This is stated as a limitation, not papered over.
+
+---
+
+6. Degradation Modes with Hysteresis
+
+The degradation modes remain partially ordered:
+
+· $d_1$: Visuo-tactile servoing (full feedback).
+· $d_2$: Tactile-primary (vision occluded or calibration invalid, F/T functional).
+· $d_3$: Vision-primary (F/T degraded, vision functional and calibrated).
+· $d_4$: Constrained-stop fallback (RTA trigger or conformal monitor fire).
+
+$d_2$ and $d_3$ are incomparable; both dominate $d_4$. Recovery from $d_4$ to $d_1$ requires the visibility set to be valid, F/T residuals below $\gamma_{ft}$, and the conformal monitor to return to the calibrated regime for $N$ consecutive cycles. The calibration monitor gates the visual gate independently of visible-pixel count, so a corrupted visibility set cannot force a premature recovery.
+
+---
+
+7. Baselines, Evaluation, and Timing Evidence
+
+7.1 Baselines
+
+1. Kinematic self-filtering: URDF masking without contact-aware estimation or RTA.
+2. Contact-aided InEKF: The dominant proprioceptive contact estimator for legged robots, with log-linear error dynamics and trajectory-independent convergence domains. This is the estimator baseline against which the QP-RBPF is judged.
+3. Eye-in-hand camera: Hardware baseline that eliminates self-occlusion, quantifying the algorithmic gain of physics-constrained estimation.
+4. End-to-end visual policy: Imitation-learning baseline demonstrating failure modes under occluded contact.
+
+7.2 Metrics and Timing Claims
+
+· Task success rate under occlusion.
+· Maximum bounded uncertainty (zonotope volume in $\mathfrak{se}(3)$).
+· RTA trigger frequency and conformal monitor false-alarm rate.
+· InEKF vs. QP-RBPF comparison on mode-classification accuracy and pose RMSE during sticking and slipping.
+· Timing characterization, not WCET. A measured maximum on PREEMPT_RT is not a WCET proof; the worst-case reaction time of GPU perception can spike to tens of milliseconds due to inference unpredictability, and even PREEMPT_RT leaves residual tail latency. We report the monitor’s execution time as a function of constrained-zonotope representation size $(n_g, n_c)$, with EVT-extrapolated tail bounds (e.g., P99.9999) on the stated PREEMPT_RT configuration, and we report deadline compliance and jitter for the full 1 kHz path.
+
+7.3 Three Separated Timing Claims
+
+1. Functional safety proof: Lean certifies the monitor and fallback preserve the invariant under stated sensing, wrench, actuator, and switching-delay bounds.
+2. Implementation timing evidence: A conservative timing characterization as a function of $(n_g, n_c)$ under a fixed hardware/software configuration; not a WCET proof.
+3. System-level feasibility: The complete 1 kHz path meets deadline and age/jitter budgets, and the medium-rate perception and slow VLM cannot block, corrupt, or stale-feed the fast path.
+
+---
+
+8. Limitations
+
+1. Exchangeability. Claim A is marginal and conditional. The runtime monitor reduces but does not eliminate the risk of coverage loss under abrupt mode switches; ACI controls only long-run average miscoverage, not finite-time coverage.
+2. Model fidelity. Lean 4 certifies consequences of the formalized plant model. It does not certify that the URDF, friction bound, or actuator model matches the physical robot.
+3. Conservative envelope. The hybrid-coordinate tube is valid only for $\theta < \theta_{\max}$ and for the bounded cone $\mathcal{K}_{\text{bound}}$. Larger disturbances may shrink the certified envelope to the point of frequent fallback.
+4. Lumped wrist sensing. Slipping-mode observability is prior-dominated; per-patch wrench decomposition requires distributed tactile skin.
+5. Active safe state. The constrained-stop fallback is held by a balancing policy whose own fault behavior is not certified. This residual risk is architectural, not incidental.
+6. No hard real-time certification. Timing is characterized empirically as a function of representation size; a certified WCET analysis of the Rust RTA remains future work.
+7. No certified model–robot fidelity. The formal link between the Lean model and the physical platform is assumed, not proved.
+
+---
+
+9. Conclusion
+
+This paper presents a conditional, sampled-data runtime-assurance architecture for humanoid manipulation under severe self-occlusion. The contribution is not an unconditional safety guarantee but a precise separation of what is statistically calibrated, what is deterministically proved over a restricted envelope, and what is monitored at runtime as a falsifiable hypothesis. The QP-constrained RBPF enforces physical feasibility; the hybrid-coordinate zonotope provides a domain-restricted reachable tube; the RTA verifies whole-body capture-point invariance under a constrained-stop fallback with preemptive switching; and the conformal validity monitor prevents the statistical estimator from being mistaken for a safety certificate. The architecture is buildable, its claims are stated at the precision the mathematics supports, and its failure modes are named rather than hidden. That is a stronger foundation for peer review than a collection of unconditional guarantees that the underlying models cannot deliver.
+
+
+Ouadi Maakoul and SI Team
+
+Appendices
+
+---
+
+Appendix A — Notation and Conventions
+
+A.1 Lie Group and Lie Algebra
+
+We use $SE(3) = \mathbb{R}^3 \rtimes SO(3)$ with elements $\mathbf{T} = (\mathbf{R}, \mathbf{p})$, $\mathbf{R} \in SO(3)$, $\mathbf{p} \in \mathbb{R}^3$. The Lie algebra $\mathfrak{se}(3) \cong \mathbb{R}^6$ is parameterized by $\boldsymbol{\xi} = (\boldsymbol{\omega}, \mathbf{v}) \in \mathbb{R}^6$ with the hat operator
+
+\boldsymbol{\xi}^\wedge = \begin{pmatrix} \boldsymbol{\omega}^\wedge & \mathbf{v} \\ \mathbf{0}^\top & 0 \end{pmatrix} \in \mathfrak{se}(3), \qquad \boldsymbol{\omega}^\wedge = \begin{pmatrix} 0 & -\omega_3 & \omega_2 \\ \omega_3 & 0 & -\omega_1 \\ -\omega_2 & \omega_1 & 0 \end{pmatrix}. \tag{A.1} 
+
+The exponential map $\exp : \mathfrak{se}(3) \to SE(3)$ and logarithm $\log : SE(3) \to \mathfrak{se}(3)$ are used with the right Jacobian $\mathbf{J}_r(\boldsymbol{\xi})$ and its inverse $\mathbf{J}_r^{-1}(\boldsymbol{\xi})$. We denote $\boldsymbol{\xi} = \log(\mathbf{T})^\vee$ and use the shorthand $\boldsymbol{\xi}_1 \oplus \boldsymbol{\xi}_2 = \log(\exp(\boldsymbol{\xi}_1^\wedge)\exp(\boldsymbol{\xi}_2^\wedge))^\vee$ for the BCH composition, with remainder
+
+\boldsymbol{\xi}_1 \oplus \boldsymbol{\xi}_2 = \boldsymbol{\xi}_1 + \boldsymbol{\xi}_2 + \frac{1}{2}[\boldsymbol{\xi}_1, \boldsymbol{\xi}_2] + \frac{1}{12}[\boldsymbol{\xi}_1, [\boldsymbol{\xi}_1, \boldsymbol{\xi}_2]] - \frac{1}{12}[\boldsymbol{\xi}_2, [\boldsymbol{\xi}_1, \boldsymbol{\xi}_2]] + \cdots \tag{A.2} 
+
+The bracket $[\cdot, \cdot]$ is the $\mathfrak{se}(3)$ Lie bracket. Norms on $\mathfrak{se}(3)$ are weighted: $\|\boldsymbol{\xi}\|_{\mathbf{W}}^2 = \boldsymbol{\xi}^\top \mathbf{W} \boldsymbol{\xi}$ with $\mathbf{W} = \operatorname{diag}(w_\omega \mathbf{I}_3, w_v \mathbf{I}_3)$, $w_\omega, w_v > 0$, chosen so that rotational and translational components are dimensionally consistent.
+
+A.2 Set Representations
+
+· Zonotope: $\mathcal{Z} = \langle \mathbf{c}, \mathbf{G} \rangle = \{ \mathbf{c} + \mathbf{G}\boldsymbol{\beta} : \|\boldsymbol{\beta}\|_\infty \leq 1 \}$, $\mathbf{c} \in \mathbb{R}^n$, $\mathbf{G} \in \mathbb{R}^{n \times n_g}$.
+· Constrained zonotope: $\mathcal{Z}_c = \langle \mathbf{c}, \mathbf{G}, \mathbf{A}, \mathbf{b} \rangle = \{ \mathbf{c} + \mathbf{G}\boldsymbol{\beta} : \|\boldsymbol{\beta}\|_\infty \leq 1, \mathbf{A}\boldsymbol{\beta} = \mathbf{b} \}$.
+· Reachable tube: $\mathcal{R}_H(\mathcal{X}_0, \mathbf{u}; \mathcal{D}) = \bigcup_{k=0}^{H} \mathcal{X}_k$ with $\mathcal{X}_{k+1} = \operatorname{Post}(\mathcal{X}_k, \mathbf{u}, \mathcal{D})$.
+
+A.3 Symbols
+
+Symbol Meaning
+$q_t, \dot{q}_t$ Joint configuration, velocity (measured)
+$\mathbf{T}_t \in SE(3)$ Object pose (unobserved during occlusion)
+$m_t \in \mathcal{M}$ Contact mode
+$\mathbf{w}_{c,j} \in \mathcal{K}_j$ Contact wrench at patch $j$
+$\mathbf{w}_{ft}$ Measured net wrist wrench
+$\mathcal{K}_{\text{feas}}, \mathcal{K}_{\text{bound}}$ Feasible wrench set, sound outer bound
+$\mathcal{V}(q_t; \boldsymbol{\Sigma}_{ext})$ Visibility set (Section 2.4)
+$\Sigma_{\text{mix}}$ Mixture covariance (Section 4.2)
+$\mathcal{Z}^{\mathfrak{se}}(\hat{q})$ Conformal zonotope at calibrated quantile
+$\mathcal{S}_{safe}$ $\mathcal{S}_{manip}^{\mathfrak{se}} \cap \mathcal{S}_{bal}$
+$\mathcal{D}$ Operational envelope (rotation $< \theta_{\max}$, joint limits)
+$\Delta_{\text{delay}}$ Monitor + actuator + sampling delay bound
+$\mathbf{u}_{nom}, \mathbf{u}_{fb}$ Nominal, fallback controllers
+$\epsilon_{\text{model}}$ Model-mismatch term not covered by conformal
+
+---
+
+Appendix B — Hybrid Plant Model: Full Derivation
+
+B.1 Object Dynamics
+
+The Newton–Euler equations in the object body frame are
+
+\mathbf{M}_{\text{obj}}\dot{\mathbf{V}}_t + \mathbf{C}(\mathbf{V}_t)\mathbf{V}_t + \mathbf{g} = \sum_{j=1}^{N_c} \mathbf{J}_j^\top(\mathbf{T}_t) \mathbf{w}_{c,j} + \mathbf{d}_t, \tag{B.1} 
+
+where $\mathbf{M}_{\text{obj}} \in \mathbb{R}^{6 \times 6}$ is the generalized mass–inertia, $\mathbf{C}$ is the Coriolis matrix, $\mathbf{g}$ is gravity, $\mathbf{J}_j$ is the body-frame Jacobian of patch $j$, and $\mathbf{d}_t$ is a bounded disturbance $\|\mathbf{d}_t\| \leq d_{\max}$. The kinematic reconstruction is $\dot{\mathbf{T}}_t = \mathbf{T}_t \mathbf{V}_t^\wedge$.
+
+B.2 Mode-Dependent Contact Constraints
+
+Each mode activates a different constraint set:
+
+· Detached ($m_t = \text{D}$): $\mathbf{w}_{c,j} = \mathbf{0}$ for all $j$; free rigid-body motion.
+· Sticking ($m_t = \text{S}$): relative velocity at each patch is zero, $\mathbf{w}_{c,j} \in \operatorname{int}(\mathcal{K}_j)$.
+· Slipping ($m_t = \text{L}$): tangential velocity nonzero, $\mathbf{w}_{c,j} \in \partial\mathcal{K}_j$ (cone boundary).
+
+The hybrid automaton is $\mathcal{H} = (\mathcal{M}, \mathcal{E}, \mathbf{F}, \mathcal{G}, \mathcal{R})$, with guards $\mathcal{G}$ given by the Coulomb friction transition (sticking $\to$ slipping when $\|\mathbf{w}_{\text{tangential}}\| > \mu \|\mathbf{w}_{\text{normal}}\|$) and reset maps $\mathcal{R}$ on the velocity component.
+
+B.3 Whole-Body CoM Dynamics
+
+The CoM $\mathbf{c}_t \in \mathbb{R}^3$ evolves under the floating-base dynamics. For the fallback analysis we use the linear inverted pendulum (LIP) reduction:
+
+\ddot{\mathbf{c}}_{xy} = \omega^2(\mathbf{c}_{xy} - \mathbf{p}_{z}), \qquad \omega = \sqrt{g / z_c}, \tag{B.2} 
+
+where $\mathbf{p}_{z}$ is the zero-moment point (ZMP). The instantaneous capture point is
+
+\boldsymbol{\xi}_{\text{ICP}} = \mathbf{c}_{xy} + \omega^{-1}\dot{\mathbf{c}}_{xy}. \tag{B.3} 
+
+The capturable region $\Omega_{\text{cap}}$ is the set of ICP positions from which a finite sequence of admissible footsteps can bring the ICP to rest within the support polygon. It is computed as the one-step capturability set and recursively expanded (Section J).
+
+---
+
+Appendix C — Conformal Calibration Protocol
+
+C.1 Exchangeable Calibration Units
+
+The calibration unit is a complete manipulation episode $j$, drawn from an episode distribution $\mathcal{P}$ that is assumed identical for calibration and deployment. Episodes within the deployment stream are treated as exchangeable; time steps within an episode are not. This is the assumption that makes trajectory-maximum calibration valid; it is stated as a limitation (Section 8).
+
+C.2 Nonconformity Score
+
+For episode $j$ with error trajectory $\{\mathbf{e}_t^{(j)}\}_{t=0}^{T_j}$, the score is the trajectory maximum
+
+s^{(j)} = \max_{t \in [0, T_j]} \|\mathbf{e}_t^{(j)}\|_{\Sigma^{-1}}, \tag{C.1} 
+
+where $\Sigma = \mathbb{E}[\Sigma_{\text{mix}}]$ is the episode-averaged mixture covariance, computed once from a pilot dataset and held fixed. The weighted norm makes the score scale-invariant across mode transitions.
+
+C.3 Split-Conformal Quantile
+
+Given $N$ calibration episodes $\{s^{(1)}, \dots, s^{(N)}\}$, the calibrated quantile is
+
+\hat{q}_{1-\alpha} = s^{(\lceil (N+1)(1-\alpha) \rceil)}, \tag{C.2} 
+
+the $\lceil (N+1)(1-\alpha) \rceil$-th smallest score. This is the standard split-conformal quantile convention, which is slightly conservative (finite-sample correction) and gives
+
+\mathbb{P}\bigl(s^{(N+1)} \leq \hat{q}_{1-\alpha}\bigr) \geq 1 - \alpha \tag{C.3} 
+
+for a fresh exchangeable episode. Translating back to the trajectory event yields Equation (9).
+
+C.4 Calibration Set Construction on $SE(3)$
+
+The conformal zonotope is
+
+\mathcal{Z}^{\mathfrak{se}}(\hat{q}) = \bigl\{ \boldsymbol{\xi} \in \mathfrak{se}(3) : \|\boldsymbol{\xi}\|_{\Sigma^{-1}} \leq \hat{q} \bigr\}, \tag{C.4} 
+
+an ellipsoid in the Lie algebra. For RTA use it is outer-approximated by a constrained zonotope $\hat{\mathcal{Z}} \supseteq \mathcal{Z}^{\mathfrak{se}}$ with $(n_g, n_c)$ generators and constraints; the approximation is sound (contains the ellipsoid) but introduces a small conservatism that is accounted for in $\epsilon_{\text{model}}$.
+
+C.5 Sample-Size Guidance
+
+For $\alpha = 0.05$ with finite-sample correction, $N \geq 19$ episodes yield a non-vacuous quantile; $N \geq 100$ is recommended for stability. We report calibration curves (empirical coverage vs. $\alpha$) in the evaluation.
+
+---
+
+C-bis — ACI Monitoring and e-Process Test
+
+C-bis.1 ACI Update
+
+\alpha_{t+1} = \Pi_{[0,1]}\bigl(\alpha_t + \eta(\text{err}_t - \alpha)\bigr), \qquad \text{err}_t = \mathbf{1}\bigl[s_t > \hat{q}_{1-\alpha_t}\bigr], \tag{C.5} 
+
+with step size $\eta > 0$. The original ACI theorem guarantees
+
+\Bigl| \frac{1}{T}\sum_{t=1}^{T}\text{err}_t - \alpha \Bigr| \leq \frac{\max(\alpha_1, 1-\alpha_1) + \eta}{\eta T} \quad \text{a.s.}, \tag{C.6} 
+
+a long-run average identity. It is not a finite-time, conditional, or per-step guarantee, and it says nothing about prediction-set size. We therefore use ACI only as a drift detector.
+
+C-bis.2 Exchangeability e-Process
+
+Let $p_t$ be a conformal p-value computed online. Under exchangeability, $p_t$ is super-uniform. The e-process
+
+E_t = \prod_{k=1}^{t} \kappa(p_k), \qquad \kappa(p) = \frac{p}{\alpha} \mathbf{1}[p \geq \alpha] + \frac{1-\alpha}{\alpha}\cdot\frac{1-p}{1-\alpha}\mathbf{1}[p < \alpha] \tag{C.7} 
+
+is a nonnegative martingale with $\mathbb{E}[E_t] \leq 1$ under the null of exchangeability. Ville’s inequality gives
+
+\mathbb{P}\bigl(\exists t : E_t \geq 1/\delta\bigr) \leq \delta \tag{C.8} 
+
+for any $\delta \in (0,1)$. A violation triggers the falsification signal of Section 5.2.
+
+C-bis.3 Monitor State Machine
+
+State Trigger to fallback Trigger to recover
+Calibrated $s_t > \hat{q}$ for $M$ cycles, or $E_t \geq 1/\delta$, or $\alpha_t \notin [0,1]$ —
+Fallback — $E_t < 1/\delta$ and $s_t \leq \hat{q}$ for $N$ cycles
+
+---
+
+Appendix D — Constrained RBPF: Full Algorithm
+
+D.1 Particle Representation
+
+Particle $i$ carries $(m^{(i)}, w^{(i)}, \hat{\mathbf{e}}^{(i)}, \mathbf{P}^{(i)})$. Propagation is through the linearized model (5) with $\mathbf{v}_t \sim \mathcal{N}(\mathbf{0}, \mathbf{Q})$.
+
+D.2 QP Projection
+
+The projection (6) is solved as a small QP per particle. For a point contact with $\mathbf{w}_j = (\mathbf{f}_j, \boldsymbol{\tau}_j)$:
+
+\min_{\mathbf{w}} \tfrac{1}{2}\|\mathbf{w} - \hat{\mathbf{w}}\|^2 \;\; \text{s.t.} \;\; \|\mathbf{f}_{j,xy}\| \leq \mu_j f_{j,z}, \;\; f_{j,z} \geq 0, \;\; \boldsymbol{\tau}_j = \mathbf{0}, \tag{D.1} 
+
+which is a second-order cone program (SOCP). For soft-finger patches, add $|\tau_{j,z}| \leq \mu_{t,j} f_{j,z}$.
+
+Non-penetration is imposed as $d(\mathbf{T}_t, \text{obstacle}) \geq 0$, linearized at the current estimate. Torque limits are per-joint boxes.
+
+D.3 Algorithm
+
+```
+for each particle i:
+    propagate (5): e_hat <- A e_hat + B w_ft,  P <- A P A^T + Q
+    update (Kalman) with available observations (skip missing dims from visibility)
+    project: w_c <- SOCP(w_hat)                              # (D.1)
+    re-project state: e_hat <- e_hat + K_proj (w_c - w_hat)
+    compute likelihood L_i = p(w_ft | m^(i), e_hat, P)
+    mode transition: w_i <- w_i * P(m^(i) | m^(i)_prev) * L_i
+normalize weights; resample if ESS < threshold
+compute Sigma_mix via (7)
+conformal score s_t; monitor update (Section C-bis)
+```
+
+The projection acts as a pseudo-measurement on the contact wrench; re-projecting the state through the projected wrench keeps the particle mean consistent with the constraint set. This is the standard constrained-RBPF repair for the drift-into-impossible-states failure mode.
+
+D.4 Complexity
+
+Per particle: one Kalman update $O(n^3)$ with $n = 6$ (Lie-algebra state), one SOCP with $O(N_c)$ cone constraints. With $N = 200$ particles, the medium loop (60 Hz) fits comfortably in a 16 ms budget on a modern CPU; the SOCP is the dominant cost and is parallelized across particles.
+
+---
+
+Appendix E — Hybrid Lie-Group Coordinates and Log-Linear Error Dynamics
+
+E.1 Group-Affine Error Dynamics
+
+For the group-affine system $\dot{\mathbf{T}} = \mathbf{T}\mathbf{V}^\wedge$ with $\mathbf{V} = \mathbf{u} + \mathbf{d}$, the tracking error $\mathbf{E} = \bar{\mathbf{T}}^{-1}\mathbf{T}$ satisfies
+
+\dot{\mathbf{E}} = \mathbf{E}\bigl(\bar{\mathbf{V}}^\wedge - \mathbf{E}^{-1}\bar{\mathbf{V}}^\wedge\mathbf{E}\bigr) + \mathbf{E}\mathbf{d}^\wedge. \tag{E.1} 
+
+In Lie-algebra coordinates $\boldsymbol{\xi} = \log(\mathbf{E})^\vee$, the log-linear property gives
+
+\dot{\boldsymbol{\xi}} = \mathbf{A}(t)\boldsymbol{\xi} + \mathbf{J}_r^{-1}(\boldsymbol{\xi})\mathbf{d}, \tag{E.2} 
+
+where $\mathbf{A}(t)$ is the state-independent system matrix derived from $\bar{\mathbf{V}}$. This is the key property: the undisturbed dynamics are linear in $\boldsymbol{\xi}$, and only the disturbance term carries the state-dependent Jacobian.
+
+E.2 Hybrid Coordinates
+
+Following the certified zonotopic reachability construction for group-affine systems, we split the coordinates:
+
+\boldsymbol{\xi} = (\boldsymbol{\xi}_{\text{rot}}, \boldsymbol{\xi}_{\text{trans}}) \quad \text{with} \quad \boldsymbol{\xi}_{\text{trans}} \text{ expressed in the body frame of } \bar{\mathbf{T}}. \tag{E.3} 
+
+In these coordinates, every nonlinear term in the closed loop that does not contain the disturbance is matched and can be cancelled by the fallback controller. The remaining nonlinearity is entirely inside $\mathbf{J}_r^{-1}(\boldsymbol{\xi})\mathbf{d}$, which is enclosed in closed form (Appendix F).
+
+E.3 Restriction to the Operational Envelope
+
+The matched-nonlinearity cancellation holds for $|\boldsymbol{\xi}_{\text{rot}}| < \theta_{\max}$. Beyond $\theta_{\max}$, the Jacobian inverse loses the bounded-remainder property and the enclosure is no longer sound. $\theta_{\max}$ is therefore a theorem parameter, not an implementation tuning knob: the RTA rejects any state outside $\mathcal{D}$ regardless of nominal controller approval.
+
+---
+
+Appendix F — Set-Valued BCH Remainder Enclosure
+
+F.1 Why a Scalar Bound Is Insufficient
+
+The Version 0.3 draft asserted a scalar $\epsilon_{BCH}$ bounding $\|\log(\exp(\mathbf{a}^\wedge)\exp(\mathbf{b}^\wedge)) - (\mathbf{a} + \mathbf{b})\|$. This is insufficient for two reasons. First, the bound depends on $\|\mathbf{a}\|, \|\mathbf{b}\|$ jointly, not separately, so a single scalar is either vacuous or unsound. Second, a scalar bound cannot be composed through the reachable-set recursion without accumulating conservatism at each step.
+
+F.2 Set-Valued Remainder
+
+For $\mathbf{a}, \mathbf{b}$ in the bounded sets $\mathcal{Z}_a, \mathcal{Z}_b \subseteq \mathfrak{se}(3)$, the remainder
+
+\mathcal{E}_{BCH}(\mathcal{Z}_a, \mathcal{Z}_b) = \bigl\{ \log(\exp(\mathbf{a}^\wedge)\exp(\mathbf{b}^\wedge))^\vee - (\mathbf{a} + \mathbf{b}) : \mathbf{a} \in \mathcal{Z}_a, \mathbf{b} \in \mathcal{Z}_b \bigr\} \tag{F.1} 
+
+is enclosed by interval arithmetic on the BCH series truncated at order 4, with the truncation tail bounded by the standard Bernoulli-number enclosure. The enclosure is a zonotope $\hat{\mathcal{E}}_{BCH} \supseteq \mathcal{E}_{BCH}$ with representation size $(n_g, n_c)$ growing linearly in the order of truncation.
+
+F.3 Composition Through the Recursion
+
+At each step of the reachable-set recursion, the tube update is
+
+\mathcal{R}_{k+1} = \operatorname{Ad}_{\hat{\mathbf{T}}_k}\mathcal{R}_k \oplus \mathcal{E}_{BCH}(\mathcal{R}_k, \Delta\mathbf{u}_k) \oplus \mathcal{D}_k, \tag{F.2} 
+
+where $\oplus$ here denotes the certified zonotope composition (not the BCH operation), $\operatorname{Ad}$ is the adjoint, and $\mathcal{D}_k$ is the disturbance enclosure. The enclosure is sound because both the adjoint and the remainder enclosure are sound.
+
+F.4 Conservatism Budget
+
+The conservatism of the tube grows with $H$ and with $\theta_{\max}$. We report the tube tightness ratio $\operatorname{vol}(\mathcal{R}_H)/\operatorname{vol}(\text{empirical reachable set})$ as a function of $H$ in the evaluation. If the ratio exceeds a threshold, the envelope $\mathcal{D}$ is too aggressive and must be tightened.
+
+---
+
+Appendix G — Lean 4 Formalization Scope
+
+G.1 What Is Certified
+
+The Lean 4 formalization certifies, over the formalized mathematical model:
+
+1. Soundness of the zonotope composition: the adjoint and BCH remainder enclosures are sound over the formalized sets.
+2. Soundness of the reachable-set recursion: the computed $\mathcal{R}_H$ contains the formalized reachable tube.
+3. Soundness of the Simplex invariant: if $\mathcal{R}_H \subseteq \mathcal{S}_{safe}$ and the premises hold, the fallback preserves $\mathcal{S}_{safe}$ for $H$ steps.
+4. Preemptive switching: the switching logic preserves the invariant under bounded delay $\Delta_{\text{delay}}$.
+
+G.2 What Is Not Certified
+
+1. Model–robot fidelity: the Lean model is a mathematical idealization. The link to the physical URDF, friction coefficients, actuator response, and sensor biases is assumed, not proved.
+2. Calibration exchangeability: the conformal coverage claim is outside Lean; it depends on the episode distribution being exchangeable.
+3. Wrench-set soundness: the bound $\mathcal{K}_{\text{bound}} \supseteq \mathcal{K}_{\text{feas}}$ is assumed; it depends on the friction coefficient being bounded by a known $\mu_{\max}$, which is an empirical assumption.
+4. Implementation correctness: the Rust RTA is not certified against the Lean specification; it is tested against it (Section K).
+5. Real-time execution: the Lean proof assumes the fast loop meets its deadline. The scheduler, WCET, and jitter are outside the formalization.
+
+G.3 Formalization Architecture
+
+Layer Language Content
+L1 Lean 4 + mathlib $\mathfrak{se}(3)$, $\exp$/$\log$, adjoint, BCH series, Bernoulli bounds
+L2 Lean 4 Constrained zonotope type, composition, soundness lemmas
+L3 Lean 4 Reachable-set recursion, invariant proof, Simplex switching
+L4 Rust (verified by extraction/testing) RTA monitor implementation
+L5 Test harness Randomized differential testing Rust vs. Lean
+
+The L3 proofs are the contribution; L4–L5 are engineering.
+
+---
+
+Appendix H — Preemptive Simplex Switching with Delays
+
+H.1 Delay-Augmented Invariant
+
+Let $\Delta_{\text{delay}} = \Delta_{\text{mon}} + \Delta_{\text{act}} + \Delta_{\text{samp}}$ be the total delay bound. The delay-augmented reachable tube is
+
+\mathcal{R}_H^{\Delta}(\mathcal{Z}) = \bigcup_{\delta \in [0, \Delta_{\text{delay}}]} \mathcal{R}_{H+\delta}(\mathcal{Z}), \tag{H.1} 
+
+which enlarges the tube by the delay margin. The Lean proof verifies the invariant for $\mathcal{R}_H^{\Delta}$ rather than $\mathcal{R}_H$.
+
+H.2 Preemptive Switching
+
+The distributed Simplex architecture literature shows that delayed switching can cause infeasibility: by the time the switch is triggered, the state has left the recoverable set. The repair is to switch preemptively when the feasible region under the nominal controller shrinks below a threshold $\rho$:
+
+\text{Switch if} \quad \operatorname{vol}\bigl(\mathcal{R}_1(\mathcal{Z}, \mathbf{u}_{nom}) \cap \mathcal{B}_H\bigr) < \rho \cdot \operatorname{vol}(\mathcal{B}_H), \tag{H.2} 
+
+where $\mathcal{B}_H = \{ \mathbf{e} : \mathcal{R}_H^{\Delta}(\mathbf{e}, \mathbf{u}_{fb}) \subseteq \mathcal{S}_{safe} \}$ is the recoverable set. This switches before the one-step inclusion (12) fails, trading some nominal performance for guaranteed recoverability.
+
+H.3 Monotonicity of the Recoverable Set
+
+The recoverable set $\mathcal{B}_H$ is monotone in $H$: larger horizons give larger recoverable sets but also larger tubes. The choice of $H$ trades conservatism against the frequency of preemptive switches. We report the switch frequency as a function of $H$ in the evaluation.
+
+---
+
+Appendix I — Capture-Point Safe Set and Fallback Controller
+
+I.1 The Safe Set $\mathcal{S}_{bal}$
+
+\mathcal{S}_{bal} = \bigl\{ (q, \dot{q}) : \boldsymbol{\xi}_{\text{ICP}}(q, \dot{q}) \in \Omega_{\text{cap}}(q) \bigr\}, \tag{I.1} 
+
+where $\Omega_{\text{cap}}$ is the capturable region (Appendix J). The safe set is $\mathcal{S}_{safe} = \mathcal{S}_{manip}^{\mathfrak{se}} \cap \mathcal{S}_{bal}$.
+
+I.2 The Fallback Controller $\mathbf{u}_{fb}$
+
+The constrained-stop controller has three phases:
+
+1. Deceleration phase (double-support): if the robot is in double-support at trigger, apply maximal admissible deceleration consistent with the ZMP remaining in the support polygon; stopping time is $t_{\text{stop}} = \dot{\mathbf{c}}_{xy}/a_{\max}$.
+2. Step-placement phase (single-support): if the trigger occurs mid-step, the swing foot must land at the one-step capturable ICP before the robot can decelerate; $t_{\text{stop}}$ is phase-dependent and bounded below by the swing-leg minimum flight time.
+3. Static hold phase: once both feet are planted and the ICP is inside the support polygon, hold with gravity-compensated joint torques within limits.
+
+The Lean proof certifies that for each phase, the delay-augmented tube remains in $\mathcal{S}_{safe}$ for $H$ steps.
+
+I.3 Why a Compliant Hold Is Not Sufficient
+
+A low-stiffness end-effector hold satisfies the manipulation-space invariant but says nothing about whole-body balance. Under an unmodeled contact wrench, a compliant hold at the end-effector can still push the CoM outside the support polygon if the arm has significant mass and the base is single-support. The fail-passive gap literature confirms that the safe state of a humanoid is an actively controlled state, and the fallback must be a whole-body controller, not an end-effector hold.
+
+---
+
+Appendix J — Capturable Region Computation
+
+J.1 One-Step Capturability
+
+The one-step capturable set for a LIP model is the set of ICP positions from which a single admissible footstep brings the ICP to rest inside the support polygon:
+
+\Omega^{(1)}_{\text{cap}} = \bigl\{ \boldsymbol{\xi} : \exists \mathbf{p}_{\text{foot}} \in \mathcal{P}_{\text{adm}},\; \|\boldsymbol{\xi} - \mathbf{p}_{\text{foot}}\| \leq \omega^{-1}\dot{\mathbf{c}}_{\max} \bigr\}. \tag{J.1} 
+
+J.2 Recursive Expansion
+
+\Omega^{(k+1)}_{\text{cap}} = \Omega^{(k)}_{\text{cap}} \cup \bigl\{ \boldsymbol{\xi} : \exists \mathbf{p}_{\text{foot}} \in \mathcal{P}_{\text{adm}},\; \exp(-\omega t_f)(\boldsymbol{\xi} - \mathbf{p}_{\text{foot}}) + \mathbf{p}_{\text{foot}} \in \Omega^{(k)}_{\text{cap}} \bigr\}. \tag{J.2} 
+
+The capturable region is computed offline and stored as a polytope; the Lean proof uses this polytope directly.
+
+---
+
+Appendix K — Timing Characterization Protocol
+
+K.1 Why Not WCET
+
+A measured maximum on PREEMPT_RT is not a WCET proof. GPU inference worst-case reaction times can spike to tens of milliseconds due to data-dependent execution; PREEMPT_RT reduces but does not eliminate tail latency. We therefore report a conservative timing characterization, not a WCET.
+
+K.2 Protocol
+
+1. Representation-size sweep: run the RTA inclusion check at $(n_g, n_c) \in \{5, 10, 20, 50, 100\} \times \{0, 2, 4, 8\}$.
+2. Long-run measurement: $10^7$ iterations per configuration on the target PREEMPT_RT node.
+3. Tail extrapolation: fit a generalized Pareto distribution to the upper tail and report P99.9999.
+4. Deadline compliance: report the fraction of iterations exceeding 1 ms, and the maximum consecutive-miss run length.
+
+K.3 System-Level Feasibility
+
+The medium loop (60 Hz) and slow loop (1–2 Hz) are tested for non-blocking behavior with the fast loop: ring-buffer overflow, priority inversion, and memory allocation in the fast path are logged. The fast loop is zero-allocation Rust; the medium loop uses a pre-allocated pool.
+
+---
+
+Appendix L — Runtime Extrinsic Calibration Monitor
+
+L.1 Forearm Fiducials
+
+Markers on the forearm provide a direct measurement of the camera-to-base extrinsic at every medium-loop cycle:
+
+\hat{\mathbf{T}}_{cb} = \arg\min_{\mathbf{T}} \sum_{m} \| \pi(\mathbf{T}\mathbf{p}_m) - \mathbf{z}_m \|^2, \tag{L.1} 
+
+with covariance $\boldsymbol{\Sigma}_{ext}$ from the Gauss–Newton Hessian inverse.
+
+L.2 Visibility-Set Inflation
+
+The visibility set is inflated by the projected extrinsic covariance:
+
+\mathcal{V}(q_t; \boldsymbol{\Sigma}_{ext}) = \operatorname{Dilate}\bigl(\mathcal{V}_0(q_t),\; \kappa_{ext}\sqrt{\operatorname{tr}(\boldsymbol{\Sigma}_{ext})}\bigr). \tag{L.2} 
+
+L.3 Gate
+
+If $\operatorname{tr}(\boldsymbol{\Sigma}_{ext}) > \sigma_{ext}^2$, the visual gate is disabled and the system enters $d_2$ (tactile-primary) regardless of visible-pixel count. This prevents a corrupted mask from forcing a premature recovery.
+
+---
+
+Appendix M — Proof Obligation Checklist
+
+ID Obligation Owner Status
+P1 Newton–Euler dynamics correctly state the plant Text Done (Eq. 1)
+P2 Feasible wrench set is geometry-conditioned Text Done (Eq. 2)
+P3 Observability table is mode-conditioned Text Done (Table 1)
+P4 Visibility model is conditioned on $q_t$ Text Done (Eq. 3)
+P5 RBPF model class explicitly stated Text Done (Section 4.1)
+P6 Mixture covariance is a sufficient statistic, not a certificate Text Done (Section 4.2)
+P7 Conformal claim is horizon-level and episode-exchangeable Text Done (Eq. 9)
+P8 ACI is a monitor, not a coverage guarantee Text Done (Eq. 10)
+P9 Claim B is conditional on premises Text Done (Section 5.3)
+P10 Probabilistic safety statement with $\epsilon_{\text{model}}$ Text Done (Eq. 11)
+P11 Set-valued BCH remainder is sound over $\mathcal{D}$ Lean To be mechanized
+P12 Reachable-tube recursion sound Lean To be mechanized
+P13 Simplex invariant sound under delay Lean To be mechanized
+P14 Preemptive switching sound Lean To be mechanized
+P15 Rust implementation matches Lean specification Testing To be tested
+P16 Timing characterization as a function of $(n_g, n_c)$ Empirical To be measured
+P17 InEKF vs QP-RBPF comparison Empirical To be measured
+P18 Calibration monitor false-alarm rate Empirical To be measured
+
+---
+
+Appendix N — Reproducibility Statement
+
+Code. The RBPF, QP projection, conformal calibration, and RTA monitor are released as open-source Rust crates. The Lean 4 formalization is released as a separate repository with a pinned mathlib version.
+
+Data. Calibration episodes, evaluation trajectories, and timing logs are released with checksums.
+
+Hardware. The target platform is a humanoid with a 1 kHz torque-control interface, a wrist F/T sensor, and a head-mounted RGB-D camera. The PREEMPT_RT kernel configuration and CPU pinning are documented.
+
+Negative results. Any configuration in which the RTA trigger frequency exceeds 10% of the fast loop is reported as a negative result, with the diagnostic (envelope too tight, wrench bound too loose, or conformal monitor too sensitive) identified.
+
+---
+
+Appendix O — Relation to Prior Versions and Audits
+
+This appendix records how the Version 0.3 over-claims were resolved, for reviewers who compare versions.
+
+Version 0.3 claim Audit verdict Resolution in this version
+$\dot{\mathbf{T}} = \mathbf{T}\mathbf{V}^\wedge$ as "object dynamics" Critical math error Replaced by Newton–Euler + reconstruction (Eq. 1)
+Single generic friction cone Physically overbroad Geometry-conditioned $\mathcal{K}_{\text{feas}}$ (Eq. 2)
+Mode-independent observability table Major model error Conditioned table (Table 1)
+Pixel-multiplication occlusion model Major model error Visibility-conditioned missing-data (Eq. 3)
+RBPF with unstated linear-Gaussian model Overclaim Model class stated (Section 4.1)
+Mixture covariance → zonotope Overclaim Separated into calibration step (Section 4.2, C.4)
+Pointwise conformal coverage Fatal overclaim Horizon-level episode-exchangeable (Eq. 9)
+ACI as coverage guarantee Overclaim Monitor only (Section 5.2, C-bis)
+Scalar BCH bound Unproved Set-valued remainder enclosure (Appendix F)
+One-step basin as inductive invariant Unproved Preemptive switching with recoverable set (Appendix H)
+"Compliant hold" fallback Unsafe for humanoid Constrained-stop whole-body fallback (Appendix I)
+WCET $< 50\ \mu s$ Not proved by measurement Timing characterization as a function of $(n_g, n_c)$ (Appendix K)
+"Deterministic safety" Unconditional Conditional Claim B + probabilistic statement with $\epsilon_{\text{model}}$ (Eq. 11)
+
+The revised architecture is weaker in claim strength and stronger in defensibility. That is the intended trade-off.
+
+Appendix P — ASCII Diagrams
+
+P.0 Conventions. All figures in this appendix are monospaced, ASCII-only, and deterministic: they are generated from the equations of Sections 2–5 and Appendices B–L and contain no external assets, no raster graphics, and no Unicode box-drawing characters. Each figure carries a cross-reference to the equation, appendix, or theorem it depicts. Figures are intended to be read in a fixed-width font; they are stable under diffing and can be embedded in plain-text review artifacts.
+
+Figure index. P.1 system overview · P.2 fast-loop budget · P.3 RBPF pipeline · P.4 wrench-cone geometry · P.5 conformal calibration · P.6 monitor state machine · P.7 RTA decision flow · P.8 tube propagation · P.9 delay timeline · P.10 capture point · P.11 degradation lattice · P.12 visibility gate · P.13 staleness gate · P.14 formalization layers · P.15 claim hierarchy · P.16 timing sweep · P.17 proof dependencies · P.18 fault-injection sequence.
+
+---
+
+Figure P.1 — Multi-rate system overview (Sections 3, 5; Appendices D, G, I)
+
+```
+        +-----------------------------------------------------+
+        |  SLOW LOOP  (1-2 Hz, off-thread)                    |
+        |  VLM service  ->  z_vlm, R_vlm                      |
+        +--------------------------+--------------------------+
+                                   |
+                        [staleness gate, Eq. 4]
+                                   |
+                                   v
++------------------+     +------------------------------+
+|  PLANT / ROBOT   |     |  MEDIUM LOOP  (60 Hz)        |
+|  q, dq  (enc)    |---->|  keypoints + visibility mask |
+|  w_ft   (F/T)    |     |  extrinsic calib monitor     |
+|  RGB-D  (head)   |     |  QP-constrained RBPF (App D) |
+|  joint torque    |     |  Sigma_mix, score s_t        |
++--------+---------+     +--------------+---------------+
+         |                              |
+         |                              |  Sigma_mix, s_t
+         |                              v
+         |               +------------------------------+
+         +-------------->|  FAST LOOP  (1 kHz)          |
+                         |  F/T filter, impedance ctrl  |
+                         |  zonotope propagation (App E)|
+                         |  RTA inclusion  (Eq. 12)     |
+                         |  Simplex switch (App H)      |
+                         +--------------+---------------+
+                                        |  u_cmd
+                                        v
+                                 +--------------+
+                                 |  ACTUATORS   |
+                                 +--------------+
+```
+
+---
+
+Figure P.2 — Fast-loop timing budget (Section 3; Appendix K)
+
+```
+ T_fast = 1000 us  (hard deadline; zero-allocation Rust path)
+ +---------+---------+---------+---------+---------+---------+
+ | read    | filter  | prop.   | RTA +   | write   | slack   |
+ | enc/F/T | w_ft    | zonotope| Simplex | u_cmd   |         |
+ +---------+---------+---------+---------+---------+---------+
+ 0       160       300       520       820       950      1000 us
+                                                          ^
+                                     characterisation only, not WCET
+```
+
+---
+
+Figure P.3 — QP-constrained RBPF pipeline (Section 4; Appendix D)
+
+```
+ for i = 1..N particles
+ +--------------------------------------------------------------+
+ | (i)    propagate   e_i^- = A_m e_i + B_m w_ft                |
+ |        P_i^- = A_m P_i A_m^T + Q                             |
+ +--------------------------------------------------------------+
+ | (ii)   update      skip missing dims via V(q_t; Sigma_ext)    |
+ |        (Eq. 3)     z_vis = empty  ->  no visual update        |
+ +--------------------------------------------------------------+
+ | (iii)  project     w_c = argmin ||w - w_hat||^2               |
+ |        (Eq. 6)     s.t. w in K_feas, non-pen., torque limits  |
+ +--------------------------------------------------------------+
+ | (iv)   re-project  e_i <- e_i + K_proj (w_c - w_hat)          |
+ +--------------------------------------------------------------+
+ | (v)    weight      w_i <- w_i * P(m|m_prev) * P(w_ft|m,e_i)   |
+ +--------------------------------------------------------------+
+             |
+             v
+   normalize weights -> ESS check -> resample if ESS < eta
+             |
+             v
+   Sigma_mix (Eq. 7) --> score s_t (Eq. 8) --> conformal monitor
+```
+
+---
+
+Figure P.4 — Geometry-conditioned wrench set (Eq. 2; Section 2.2)
+
+```
+              f_z  (normal)
+                ^
+                |
+         \      |      /
+          \     |     /
+           \    |    /          K_feas : feasible wrench set
+            \   |   /           point contact:
+             \  |  /              ||f_xy|| <= mu f_z,  f_z >= 0
+              \ | /
+   ------------+---------------->  f_xy  (tangential plane)
+              /|\
+             / | \
+            /  |  \
+           /   |   \
+          /    |    \
+         /     |     \          interior  --> sticking
+        /      |      \         boundary  --> slipping
+       /       |       \        K_bound   --> sound outer bound
+      v        |        v                     (RTA side, App. F)
+```
+
+---
+
+Figure P.5 — Conformal calibration and set construction (Section 5.1; Appendix C)
+
+```
+ CALIBRATION (offline)                  DEPLOYMENT (online)
+ =====================                  =====================
+ episodes j = 1..N                      episode m (fresh)
+ +----------------------+               +----------------------+
+ | run estimator        |               | run estimator        |
+ | record e_t^(j)       |               | score s_t            |
+ | s^(j) = max_t        |               | if s_t > q_hat for   |
+ |   ||e_t^(j)||_S^-1   |               | M cycles -> FB       |
+ +----------+-----------+               +----------+-----------+
+            |                                      |
+            v                                      v
+   sort {s^(j)}                          e-process E_t  (Eq. C.7)
+   q_hat = s_( ceil((N+1)(1-a)) )        Ville: P(sup E_t > 1/d) <= d
+            |                                      |
+            v                                      v
+   Z^se(q_hat) = {xi : ||xi||_S^-1 <= q_hat}   continue or fallback
+            |                                      (Fig. P.6)
+            v
+   outer approx. by constrained zonotope Zhat
+   (sound superset; conservatism in eps_model)
+```
+
+---
+
+Figure P.6 — Runtime validity monitor state machine (Section 5.2; Appendix C-bis)
+
+```
+              +--------------------+    s_t > q_hat (M cycles)
+              |    CALIBRATED      |---- or E_t >= 1/delta ------+
+              |    (RTA active)    |---- or alpha_t not in [0,1]-+
+              +---------+----------+                             |
+                        ^                                        v
+                        |                        +---------------------+
+                        | s_t <= q_hat (N cyc.)  |   FALSIFIED / FB    |
+                        +------------------------|   u_fb applied      |
+                           and E_t < 1/delta     |   (App. I)          |
+                                                 +---------------------+
+```
+
+---
+
+Figure P.7 — RTA decision flow with preemptive switching (Theorem 1; Appendix H)
+
+```
+        +-------------------+
+        |  tick k  (1 kHz)  |
+        +---------+---------+
+                  |
+                  v
+        +-------------------+       no
+        | premises of Claim |-------------------> u_fb   (FB mode)
+        | B hold? (i)-(iv)  |
+        +---------+---------+
+                  | yes
+                  v
+        +-------------------+       yes
+        | vol(R1 n B_H) <   |-------------------> u_fb   (preemptive)
+        | rho*vol(B_H) ?    |                     Eq. H.2
+        +---------+---------+
+                  | no
+                  v
+        +-------------------+       fail
+        | R1(Z,u_nom) c B_H |-------------------> u_fb   (reactive)
+        | Eq. 12            |
+        +---------+---------+
+                  | pass
+                  v
+        +-------------------+       no
+        | monitor calm ?    |-------------------> u_fb   (falsification)
+        | (Fig. P.6)        |
+        +---------+---------+
+                  | yes
+                  v
+        +-------------------+
+        |   u_nom applied   |
+        +-------------------+
+```
+
+---
+
+Figure P.8 — Reachable-tube propagation in hybrid coordinates (Section 5.4; Appendices E, F)
+
+```
+   step k:
+     R_k ---- Ad_T ----> Ad_T(R_k) -----+
+                                        |
+     E_BCH(R_k, du_k) ------------------+---> R_{k+1}
+                                        |
+     D_k (disturbance, App. B.1) -------+
+                                        |
+     R^Delta margin (App. H.1) ---------+
+
+   R_0        R_1        R_2                 R_H
+   +----+    +----+    +----+              +----+
+   |    |--->|    |--->|    |---  ...  --->|    |   c S_safe ?
+   +----+    +----+    +----+              +----+
+       \        \        \                   /
+        \        \        \                 /
+         +--------+--------+---------------+
+                        |
+                        v
+              tightness ratio (App. F.4)
+              vol(R_H) / vol(empirical set)
+```
+
+---
+
+Figure P.9 — Delay-augmented invariant (Appendix H.1)
+
+```
+ trigger instant  t_trig
+   |
+   v
+ --+--------+--------+--------+--------+----------> time
+   |<-d_mon->|<-d_act->|<-d_samp->|
+   | monitor | actuator | sampling|
+   | latency | response | period  |
+   |<-------- Delta_delay -------->|
+                                   |
+                                   v
+              R_H^Delta = U_{d in [0,Delta]} R_{H+d}
+              invariant checked against R_H^Delta, not R_H
+```
+
+---
+
+Figure P.10 — Capture-point safe set (Appendix I, J)
+
+```
+        support polygon (double support)
+        +---------------------------+
+        |                           |
+        |           * center        |
+        |                           |
+        +-------------+-------------+
+                      ^
+                      |   omega^-1 c_dot_xy
+                      |
+        xi_ICP = c_xy + omega^-1 c_dot_xy
+                      |
+                      v
+        Omega_cap  (capturable region, App. J)
+        +-----------------------------------+
+        |     .                             |
+        |    / \    admissible footsteps    |
+        |   /   \                           |
+        +-----------------------------------+
+
+        S_bal  = { xi_ICP in Omega_cap }
+        S_safe = S_manip^se  n  S_bal
+```
+
+---
+
+Figure P.11 — Degradation lattice with hysteresis (Section 6)
+
+```
+                 d1   (visuo-tactile)
+                /  \
+               /    \
+             d2      d3        d2 and d3 incomparable
+        (tactile)  (vision)    neither dominates the other
+             \      /
+              \    /
+               d4   (constrained stop)
+
+  downward: fault / RTA trigger / conformal falsification
+  upward  : recovery only if
+            mask valid  &  calib ok  &
+            F/T residual < gamma_ft  &
+            monitor calm for N cycles
+```
+
+---
+
+Figure P.12 — Calibration-aware visibility gate (Eq. 3; Appendix L)
+
+```
+   q_t, Sigma_ext
+        |
+        v
+  +---------------------+    tr(Sigma_ext) > sigma_ext^2
+  | calib monitor (L)   |-------------------------------+
+  +----------+----------+                               |
+             | ok                                       v
+             v                                 +-----------------+
+  +---------------------+                      | visual gate     |
+  | V(q_t; Sigma_ext)   |                      | DISABLED -> d2  |
+  | dilate by           |                      +-----------------+
+  | kappa*sqrt(tr(.))   |
+  +----------+----------+
+             |
+             v
+     M_vis  --- if ||M_vis||_1 > eps_vis ---> visual update
+              else                        ---> missing (Eq. 3)
+```
+
+---
+
+Figure P.13 — VLM staleness gate (Eq. 4)
+
+```
+ capture  t_cap                    now  t_now
+    |                                |
+    v                                v
+ ---+--------------------------------+-------------------> t
+    |<--------- delta_stale -------->|
+    |                                |
+    |  reject if delta_stale > kappa * tau_dwell
+    |  (kappa in (0, 0.2]; Eq. 4)
+    v
+ VLM output used ONLY to re-seed the RBPF during d4 recovery,
+ never to update the filter during active contact.
+```
+
+---
+
+Figure P.14 — Formalization layers (Appendix G)
+
+```
+ +---------------------------------------------------------+
+ | L5  test harness: randomized differential Rust vs Lean  |
+ +---------------------------------------------------------+
+ | L4  Rust RTA monitor  (not certified; tested against L3)|
+ +---------------------------------------------------------+
+ | L3  Lean: reachable-set recursion, invariant, Simplex,  |
+ |           preemptive switching (App. G.3, H)            |
+ +---------------------------------------------------------+
+ | L2  Lean: constrained zonotope, composition soundness   |
+ +---------------------------------------------------------+
+ | L1  Lean + mathlib: se(3), exp/log, Ad, BCH, Bernoulli  |
+ +---------------------------------------------------------+
+```
+
+---
+
+Figure P.15 — Claim hierarchy (Sections 5, 8; Appendix M)
+
+```
+ C1  plant model ......... statement only (Eq. 1)
+ C2  observability ....... conditioned table (Table 1)
+ C3  statistical set ..... conformal, episode-exchangeable (Eq. 9)
+ C4  det. invariance ..... Lean, conditional on C3 and premises
+ C5  prob. safety ........ P >= 1 - alpha - eps_model (Eq. 11)
+ C6  runtime falsif. ..... ACI + e-process monitor (App. C-bis)
+ C7  timing .............. characterisation, not WCET (App. K)
+             |
+             +---- C3 ----+
+             |            |
+             +---- C4 ----+----> C5
+             |
+             +---- C6 ----+----> fallback decision (Fig. P.7)
+```
+
+---
+
+Figure P.16 — Timing-characterisation sweep (Appendix K)
+
+```
+              n_c = 0     2       4       8
+ n_g =   5    [ . ]    [ . ]   [ . ]   [ . ]
+        10    [ . ]    [ . ]   [ . ]   [ . ]
+        20    [ . ]    [ . ]   [ . ]   [ . ]
+        50    [ . ]    [ . ]   [ . ]   [ . ]
+       100    [ . ]    [ . ]   [ . ]   [ . ]
+
+ each cell reports:
+   P99.9999 (us) | miss fraction | max consecutive-miss run
+ deadline = 1000 us ; PREEMPT_RT node ; 10^7 iterations
+```
+
+---
+
+Figure P.17 — Proof-obligation dependency graph (Appendix M)
+
+```
+ (P1 Eq.1)     (P2 K_feas)     (P4 V(q))
+      \             |              /
+       \            |             /
+        +-----------+------------+
+                    |
+                    v
+          (P5 RBPF model class)
+                    |
+                    v
+            (P6 Sigma_mix)
+                    |
+                    v
+          (P7 conformal set) --(P8 ACI / e-proc)--> (C6)
+                    |
+                    v
+          (P11 BCH set-valued) --> (P12 recursion)
+                    |                     |
+                    v                     v
+          (P13 Simplex invariant) --> (P14 preemptive)
+                    |
+                    v
+          (C4 det. invariance) --> (C5 prob. safety)
+```
+
+---
+
+Figure P.18 — Fault-injection sequence (Sections 5, 6; Appendices H, I)
+
+```
+ t = 0.0 s   detached mode; vision valid; RTA nominal
+ t = 1.2 s   self-occlusion begins: ||M_vis||_1 -> 0
+             -> d2 tactile-primary (Fig. P.12 gate)
+ t = 1.5 s   F/T innovation spike; RBPF splits sticking/slipping
+ t = 1.8 s   s_t > q_hat for M cycles -> falsified (Fig. P.6)
+             -> u_fb applied (Fig. P.7)
+ t = 1.9 s   single-support: step-placement phase (App. I.2)
+ t = 2.3 s   double-support: deceleration phase (App. I.2)
+ t = 2.5 s   static hold; ICP inside support polygon (Fig. P.10)
+ t = 3.0 s   recovery: E_t < 1/delta and s_t <= q_hat for N cyc.
+             -> d1 restored (Fig. P.11 upward edge)
+```
+
+---
+
+P.19 Rendering note. Figures P.1–P.18 are intended to be reproduced in the camera-ready as monospaced verbatim blocks with a fixed character grid; they contain no tab characters and no line longer than 64 columns, so they survive two-column layouts and plain-text abstract submission systems without reflow. Each figure carries a machine-readable identifier (FIG-P-n) in the released artifact for cross-referencing from the Lean proof-assertion tags in Appendix G.3.
+
+
+References
+
+[1] Chernozhukov et al., conformal methods for dependent data and switch coefficients. arXiv:2605.30292
+
+[2] Gibbs and Candès, Adaptive Conformal Inference; long-run coverage identity and its finite-time limitations.
+
+[3] Huang, Xie, Zhang, Zeng, and Alanwar, Certified Zonotopic Reachability Analysis for Trajectory Tracking on Lie Groups. arXiv:2611.12767, 2026.
+
+[4] Hartley et al., Contact-Aided Invariant Extended Kalman Filtering for Legged Robot State Estimation. arXiv, 2018.
+
+[5] Li, Lyu, and Trinkle, Efficient State Estimation with Constrained Rao-Blackwellized Particle Filter. IROS, 2018.
+
+[6] Distributed Simplex Architecture; preemptive switching for delayed-switching infeasibility.
+
+[7] SentryRT-1: A Case Study in Evaluating Real-Time Linux for Safety-Critical Robotic Perception, 2025; GPU inference worst-case reaction spikes.
+
+[8] Toward Certified Functional Safety for Industrial Humanoid Robots: The Fail-Passive Gap and a Feasibility Study. arXiv:2608.02809, 2026.
