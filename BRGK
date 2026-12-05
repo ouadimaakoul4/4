@@ -1,0 +1,1472 @@
+A Formally Verified Geometry Kernel: Construct-Checked Mesh Types, Catmull–Clark Subdivision, and a Sound FFI Boundary
+
+---
+
+1. Problem Formalization
+
+1.1 The Invariant Deficit of Conventional Mesh Representations
+
+A geometry processing system that exposes raw indexed arrays to its algorithms inherits an obligation: the invariant relationship between vertex indices and vertex storage must be re-established at every algorithmic entry point. Conventional C-style representations of triangle or polygon meshes realize this obligation statically, if at all. Let
+
+\mathsf{Mesh}\;=\;\bigl(\,\texttt{co}:\,[\texttt{f32};3]^{*},\ \texttt{totvert}:\,\mathbb{Z},\ \texttt{mpoly}:\,[\,\texttt{MPoly}\,]^{*},\ \texttt{mloop}:\,[\,\texttt{MLoop}\,]^{*}\,\bigr)
+
+denote the classic representation, where each MPoly references a contiguous slice of mloop and each MLoop carries a vertex index. The type admits the following states, all silently constructible:
+
+\begin{array}{ll}
+\text{(overflow)} & \exists\, l \in \texttt{mloop}:\ l.\texttt{v} \geq \texttt{totvert},\\[2pt]
+\text{(degenerate face)} & \exists\, p \in \texttt{mpoly}:\ p.\texttt{totloop} \leq 0,\\[2pt]
+\text{(dangling edge)} & \exists\, e \in E:\ \partial e \not\subset V,\\[2pt]
+\text{(non-manifold edge)} & \exists\, e \in E:\ \bigl\lvert\{f \in F : e \subset \partial f\}\bigr\rvert \neq 2.
+\end{array}
+
+Each state is a runtime legal value of the type and an illegal value of the intended domain. The mismatch produces, respectively, out-of-bounds reads, non-terminating loops, use-after-free semantics, and undefined behavior in downstream algorithms.
+
+1.2 Design Objective
+
+We formulate the objective as a type-theoretic principle rather than an engineering aspiration:
+
+Principle 1.1 (Construct-checked invariants).
+Let $\mathcal{I}$ be a conjunction of predicates over mesh representations. We require that there exist a type $\mathsf{ValidatedMesh}$ and a unique public constructor
+> \mathsf{new}:\ \Sigma_{\mathcal{I}} \to \mathsf{Result}\langle \mathsf{ValidatedMesh},\ \mathsf{MeshError}\rangle
+> 
+
+
+such that every runtime value of type $\mathsf{ValidatedMesh}$ satisfies $\mathcal{I}$ as a consequence of the module-privacy discipline, with no dependence on caller discipline or on undocumented preconditions.
+
+This is the smart constructor pattern. It is weaker than dependent typing — we do not check indices at compile time — and strictly stronger than documentation-based invariant contracts, because the type is unable to hold invalid states after construction.
+
+The present work establishes Principle 1.1 for a specific choice of $\mathcal{I}$, together with the topological and memory-safety consequences.
+
+---
+
+2. Formal Foundations
+
+2.1 Indexed Meshes
+
+Definition 2.1 (Indexed mesh). An indexed mesh is a pair $\mathcal{M}=(V,F)$ with $V=\{v_0,\ldots,v_{n-1}\}\subset\mathbb{R}^3$ finite and $F=\{f_0,\ldots,f_{m-1}\}$ where each face is a finite tuple of vertex indices, $f_j=(i_{j,0},\ldots,i_{j,k_j-1})$ with $k_j\geq 3$.
+
+The undirected edge set is
+E\;=\;\bigcup_{f\in F}\;\bigl\{\,\{i,\,i'\}:\ (i,i')\text{ consecutive in }f\,\bigr\},
+
+
+with $f$'s last vertex identified as preceding its first, and $\{i,i'\}$ collapsed to a set.
+
+The boundary operator $\partial f$ denotes the set of undirected edges of $f$. The incidence multiset of an edge $e$ is
+I(e)\;=\;\{f\in F : e\in\partial f\}.
+
+2.2 Validity as a Conjunction of Predicates
+
+Definition 2.2 (Validity). $\mathcal{M}=(V,F)$ is valid, written $\mathrm{valid}(\mathcal{M})$, iff
+
+\begin{aligned}
+\mathrm{(I_1)}\quad &\forall f\in F\ \forall i\in f:\ 0\leq i<|V|,\\
+\mathrm{(I_2)}\quad &\forall f\in F:\ |f|\in\{3,4\},\\
+\mathrm{(I_3)}\quad &\forall f\in F:\ |\mathrm{set}(f)|=|f|,\\
+\mathrm{(I_4)}\quad &\forall v\in V:\ v\in\mathbb{R}^{3}\ \text{finite},\\
+\mathrm{(I_5)}\quad &|V|\leq 2^{32}-1.
+\end{aligned}
+
+Closure (every edge has exactly two incident faces) is not a conjunct of $\mathrm{valid}$; it is a scope predicate, defined below.
+
+Definition 2.3 (Closed mesh). $\mathcal{M}=(V,F)$ is closed iff $\forall e\in E:\ |I(e)|=2$.
+
+Definition 2.4 (Closed 2-manifold). $\mathcal{M}$ is a closed 2-manifold iff it is closed and the link of every vertex is homeomorphic to $S^{1}$.
+
+The scope of the present theory is $\mathrm{valid}\wedge\mathrm{closed\;2\text{-}manifold}$. Everything below is proved under those hypotheses.
+
+2.3 The Subdivision Operator
+
+Definition 2.5 (Catmull–Clark step). For a closed 2-manifold $\mathcal{M}=(V,F)$, the one-step refinement $\mathcal{S}(\mathcal{M})=(V^{\prime},F^{\prime})$ is defined by:
+
+(a) Face points. For each $f\in F$ with vertices $(v_0,\ldots,v_{k-1})$,
+p_f \;=\; \frac{1}{k}\sum_{i=0}^{k-1}v_i .
+
+(b) Edge points. For each $e=\{v_a,v_b\}\in E$ with $I(e)=\{f_1,f_2\}$,
+p_e \;=\; \frac{1}{4}\bigl(v_a+v_b+p_{f_1}+p_{f_2}\bigr).
+
+(c) Vertex points. For each $v\in V$ with valence $n$, adjacent faces $F_v\subseteq F$, and adjacent edge midpoints $M_v$,
+p_v \;=\; \frac{Q+2R+(n-3)v}{n},\qquad Q\;=\;\frac{1}{n}\sum_{f\in F_v}p_f,\qquad R\;=\;\frac{1}{n}\sum_{m\in M_v}m .
+
+(d) Topology. A face $f=(v_0,\ldots,v_{k-1})$ generates $k$ quads
+q_i(f)\;=\;\bigl(p_{v_i},\ p_{e_{i,i+1}},\ p_f,\ p_{e_{i-1,i}}\bigr),\qquad i=0,\ldots,k-1,
+
+
+where $e_{i,i+1}=\{v_i,v_{i+1}\}$ and $e_{i-1,i}=\{v_{i-1},v_i\}$ with subscripts modulo $k$. Then
+V^{\prime}=\{p_v\}_{v\in V}\ \cup\ \{p_e\}_{e\in E}\ \cup\ \{p_f\}_{f\in F},\qquad F^{\prime}=\bigcup_{f\in F}\{q_0(f),\ldots,q_{|f|-1}(f)\}.
+
+The three point families are pairwise disjoint as functions of labelled inputs, so the union in $V^{\prime}$ is a disjoint union.
+
+---
+
+3. Construct-Checked Validated Mesh
+
+3.1 Specification of the Constructor
+
+We specify a total function
+\mathsf{new}:\ ([f64;3]^{*})\times([u32]^{*})^{*}\;\longrightarrow\;\mathsf{Result}\langle\mathsf{ValidatedMesh},\mathsf{MeshError}\rangle .
+
+Let $\mathsf{ValidatedMesh}$ be a structure with two fields, $\mathsf{verts}:[f64;3]^{*}$ and $\mathsf{faces}:\mathsf{Face}^{*}$ where $\mathsf{Face}$ is a compact record carrying a $4$-tuple of indices and an arity in $\{3,4\}$. Fields are module-private; the sole public producer is $\mathsf{new}$.
+
+Definition 3.1 (Constructor algorithm). On input $(V,F)$:
+
+1. If $|V|>2^{32}-1$, return $\mathsf{Err}(\mathsf{VertexCountOverflow})$.
+2. For each $v\in V$: if any coordinate is non-finite, return $\mathsf{Err}(\mathsf{NonFiniteVertex})$.
+3. For each $f=(i_0,\ldots,i_{k-1})\in F$:
+   1. If $k\notin\{3,4\}$, return $\mathsf{Err}(\mathsf{InvalidFaceLen}(\text{index of }f))$.
+   2. For each $j$: if $i_j\geq |V|$, return $\mathsf{Err}(\mathsf{IndexOutOfBounds}(\text{index of }f,i_j))$.
+   3. For all $0\leq a<b<k$: if $i_a=i_b$, return $\mathsf{Err}(\mathsf{DuplicateVertexInFace}(\text{index of }f))$.
+   4. Emit $\mathsf{Face}$ from $(i_0,\ldots,i_{k-1})$ padded to $4$ with zeros and tagged with arity $k$.
+4. Return $\mathsf{Ok}(V,\{f\})$.
+
+3.2 Lemma on Per-Face Duplicate Detection
+
+Lemma 3.1 (Detection cost). For a face of arity $k\in\{3,4\}$, the duplicate check in step 3.3 requires at most $\binom{k}{2}\leq 6$ comparisons and zero heap allocation.
+
+Proof. Direct. The set of unordered pairs of distinct positions has cardinality $\binom{k}{2}\leq 6$; each is examined at most once. No auxiliary storage is used: indices are compared in place within a fixed-size [u32;4] scratch array. $\square$
+
+The lemma is the reason no auxiliary set (hash-based or bit-vector) is needed at construction: face arity is bounded above by four by (I₂), and the pairwise check is O(1) per face.
+
+3.3 Totality
+
+Theorem 3.2 (Constructive totality). $\mathsf{new}$ terminates on every input and returns either $\mathsf{Ok}(m)$ with $\mathrm{valid}(m)$ or $\mathsf{Err}(\cdot)$, without panicking.
+
+Proof. All loops iterate over finite collections: $V$ in step 2, and $F$ and $\{0,\ldots,k-1\}$ in step 3. Steps 1, 2, 3.1–3.3 perform only bounded comparisons: $|V|$ is compared to $2^{32}-1$; coordinates use is_finite (total on f64); $k$ is compared to constants; $i_j$ is compared to $|V|$ after the latter is known representable; duplicate detection uses bounded loop indices. No slice indexing is performed without a prior bound check; padded indices are written into fixed-size [u32;4] arrays. The only allocation is the output vectors, whose capacities are bounded by $|V|$ and $|F|$. Hence every execution path is a terminating walk over finitely many comparisons, returning a value of the declared type. $\square$
+
+Corollary 3.3 (Encapsulated invariants). Every runtime value $m:\mathsf{ValidatedMesh}$ satisfies (I₁)–(I₅).
+
+Proof. Fields are module-private. The only public producer is $\mathsf{new}$, whose every $\mathsf{Ok}$-returned argument satisfies (I₁)–(I₅) by inspection of the algorithm and the totality theorem; operations that transform a $\mathsf{ValidatedMesh}$ either delegate to $\mathsf{new}$ (as $\mathcal{S}$ does, see §6.4) or are the identity, and never expose the fields. Cloning preserves field values. $\square$
+
+Remark 3.1. Corollary 3.3 is a consequence of module privacy plus algorithmic totality — not of any compiler-level refinement. This is the constructive guarantee promised by Principle 1.1: strict compile-time unrepresentability of invalid values is not claimed.
+
+---
+
+4. Topological Algebra of the Subdivision Step
+
+Throughout §4, $\mathcal{M}=(V,F)$ is a closed 2-manifold and $\mathcal{S}(\mathcal{M})=(V^{\prime},F^{\prime})$ is its one-step refinement. We write $E$ and $E^{\prime}$ for the induced undirected edge sets.
+
+4.1 Cardinalities
+
+Lemma 4.1 (Handshake identity). $\displaystyle\sum_{f\in F}|f|\;=\;2|E|$.
+
+Proof. Count incidences $(f,e)$ with $e\in\partial f$ in two ways. Each face of arity $k$ contributes $k$ incidences to its boundary edges; summing over $F$ gives $\sum_{f}|f|$. Each edge contributes exactly two incidences because it has two endpoints, each of which appears in exactly one face per incidence; more directly, each edge $\{i,i^{\prime}\}$ arises from consecutive appearance of $i,i^{\prime}$ in some face, and this appearance is one of exactly two such contexts when the mesh is closed. Re-deriving by Euler-style counting: for a closed 2-manifold, every edge is in two faces, and every face of arity $k$ contributes its $k$ edges, so $\sum_{f}|f|=2|E|$. $\square$
+
+Theorem 4.2 (Vertex, edge, and face counts). Under the scope of $\S 4$,
+|V^{\prime}|=|V|+|E|+|F|,\qquad |F^{\prime}|=\sum_{f\in F}|f|,\qquad |E^{\prime}|=2|E|+\sum_{f\in F}|f|.
+
+Proof. The three families $\{p_v\}$, $\{p_e\}$, $\{p_f\}$ are pairwise disjoint by the construction (each carries a distinct label from $V$, $E$, and $F$). Their cardinalities are $|V|$, $|E|$, $|F|$, so
+|V^{\prime}|=|V|+|E|+|F|.
+
+Each $f\in F$ of arity $k$ is replaced by $k$ quads $q_0(f),\ldots,q_{k-1}(f)$, and the quads for distinct faces are distinct because they reference distinct face points. Hence $|F^{\prime}|=\sum_{f\in F}|f|$.
+
+Edges in $E^{\prime}$ split into two disjoint types:
+
+(spanned from original edges) Each $e=\{v_a,v_b\}\in E$ is replaced by the pair $\{p_{v_a},p_e\}$ and $\{p_e,p_{v_b}\}$. The two produced edges are distinct, and different $e$ produce disjoint pairs since the sets $\{p_{v_a},p_e,p_{v_b}\}$ intersect only in $p_v$-vertices shared with different halves. Count: $2|E|$.
+
+(face-point spokes) For each face $f$ and each $e\in\partial f$, the quad $q_i(f)$ contains the edge $\{p_e,p_f\}$. We claim $\{p_e,p_f\}=\{p_{e^{\prime}},p_{f^{\prime}}\}$ iff $e=e^{\prime}$ and $f=f^{\prime}$, so that the family of such edges is a set of size $\sum_{f}|f|$. Injectivity: the face point $p_f$ determines $f$ by disjointness of $\{p_f\}$, hence $e$ is recovered. Count: $\sum_{f}|f|$.
+
+The two types are disjoint because one has both endpoints in $p_V\cup p_E$, the other in $p_E\cup p_F$. Therefore
+|E^{\prime}|=2|E|+\sum_{f\in F}|f|. \qquad\square
+
+Corollary 4.3. For all-quad $\mathcal{M}$ (i.e. $|f|=4$ for every $f\in F$):
+|V^{\prime}|=|V|+|E|+|F|,\qquad |F^{\prime}|=4|F|,\qquad |E^{\prime}|=2|E|+4|F|.
+
+Example 4.1 (Cube). $\mathcal{M}$ the unit cube: $|V|=8$, $|E|=12$, $|F|=6$. Then $|V^{\prime}|=26$, $|E^{\prime}|=24+24=48$, $|F^{\prime}|=24$. Euler: $26-48+24=2$.
+
+4.2 Euler Characteristic
+
+Theorem 4.4 (Characteristic preservation). $\chi(\mathcal{S}(\mathcal{M}))=\chi(\mathcal{M})$.
+
+Proof. Using Theorem 4.2,
+\begin{aligned}
+\chi(\mathcal{S}(\mathcal{M}))
+&=|V^{\prime}|-|E^{\prime}|+|F^{\prime}|\\
+&=(|V|+|E|+|F|)-\bigl(2|E|+\sum_{f}|f|\bigr)+\sum_{f}|f|\\
+&=|V|-|E|+|F|\\
+&=\chi(\mathcal{M}).\qquad\square
+\end{aligned}
+
+4.3 Manifold Preservation via Link Homeomorphism
+
+Definition 4.1 (Vertex link). The link of a vertex $w\in V^{\prime}$ is the graph $\Lambda(w)$ whose vertex set is the set of edges of $\mathcal{S}(\mathcal{M})$ incident to $w$ and whose edge set is the set of pairs of incident edges that are boundary of a common face. $\mathcal{S}(\mathcal{M})$ is a closed 2-manifold iff $\mathcal{M}$ is closed and $\Lambda(w)\cong S^{1}$ for every $w\in V^{\prime}$.
+
+Theorem 4.5 (Manifold preservation). If $\mathcal{M}$ is a closed 2-manifold, then $\mathcal{S}(\mathcal{M})$ is a closed 2-manifold.
+
+Proof. We verify closure and then link-homeomorphism in three cases, indexed by the type of $w\in V^{\prime}$.
+
+Closure. Every edge of $\mathcal{S}(\mathcal{M})$ is of the two types in the proof of Theorem 4.2.
+
+· A split edge $\{p_{v_a},p_e\}$ from original edge $e=\{v_a,v_b\}$ with $I(e)=\{f_1,f_2\}$: it appears in the quad within $f_1$ at endpoint $v_a$, and in the quad within $f_2$ at endpoint $v_a$. No other face contains $p_e$ other than the two within $f_1$ and two within $f_2$ (two per face, one per endpoint). Among the four faces around $p_e$, exactly two contain the split edge at $p_{v_a}$ (one per adjacent face). Hence $|I(\{p_{v_a},p_e\})|=2$.
+· A spoke $\{p_e,p_f\}$ for $f$ containing $e$ at endpoints $v_a,v_b$: within $f$, it lies in the quad at $v_a$ and the quad at $v_b$, and in no other face (no other face is incident to $p_f$). Hence $|I(\{p_e,p_f\})|=2$.
+
+Closure is established.
+
+Case A ($w=p_f$). The faces incident to $p_f$ are exactly the $|f|$ quads $q_i(f)$ for $i=0,\ldots,|f|-1$. The edges of $\mathcal{S}(\mathcal{M})$ incident to $p_f$ are exactly the spokes $\{p_e,p_f\}$ for $e\in\partial f$, of which there are $|f|$. Consecutive quads $q_i(f),q_{i+1}(f)$ share the spoke $\{p_{e_{i,i+1}},p_f\}$. Hence $\Lambda(p_f)$ is the cycle graph on $|f|$ vertices, homeomorphic to $S^{1}$.
+
+Case B ($w=p_e$) with $I(e)=\{f_1,f_2\}$, $e=\{v_a,v_b\}$. The four faces incident to $p_e$ are: the quad of $f_1$ at $v_a$, the quad of $f_1$ at $v_b$, the quad of $f_2$ at $v_a$, and the quad of $f_2$ at $v_b$. The four edges of $\mathcal{S}(\mathcal{M})$ incident to $p_e$ are $\{p_{v_a},p_e\}$, $\{p_{v_b},p_e\}$, $\{p_e,p_{f_1}\}$, $\{p_e,p_{f_2}\}$. Their incidence relations by face are exactly the 4-cycle
+p_{v_a}\text{--}p_{f_1}\text{--}p_{v_b}\text{--}p_{f_2}\text{--}p_{v_a},
+
+
+so $\Lambda(p_e)\cong S^{1}$.
+
+Case C ($w=p_v$ for original $v$). Enumerate the edges of $\mathcal{M}$ incident to $v$ in the cyclic order around $v$ inherited from the closed-manifold structure at $v$:
+e_1,e_2,\ldots,e_n\quad (n=\text{valence of }v),
+
+
+and let $f_j$ denote the face between $e_j$ and $e_{j+1}$ (indices modulo $n$). In $\mathcal{S}(\mathcal{M})$, $p_v$ is incident to edges $\{p_v,p_{e_j}\}$ for $j=1,\ldots,n$; the quad $q(f_j)$ at endpoint $v$ has edges $\{p_v,p_{e_j}\}$ and $\{p_v,p_{e_{j+1}}\}$ (plus two edges not incident to $p_v$). Hence $\Lambda(p_v)$ is the cycle
+p_{e_1}\text{--}f_1\text{--}p_{e_2}\text{--}f_2\text{--}\cdots\text{--}p_{e_n}\text{--}f_n\text{--}p_{e_1},
+
+
+a cycle graph on $n$ vertices, homeomorphic to $S^{1}$.
+
+Every vertex has $S^{1}$ link, and closure holds; hence $\mathcal{S}(\mathcal{M})$ is a closed 2-manifold. $\square$
+
+Corollary 4.6. For closed 2-manifold $\mathcal{M}$, the genus of $\mathcal{S}(\mathcal{M})$ equals that of $\mathcal{M}$.
+
+Proof. From Theorem 4.4, $\chi$ is preserved, and $\chi=2-2g$ for a closed orientable 2-manifold (orientability is preserved because each refinement preserves the local orientation induced by face orientation). $\square$
+
+4.4 Algebraic Closure of the Operator
+
+Theorem 4.7 (Well-typedness of the operator). For every closed 2-manifold $\mathcal{M}$ with $\mathrm{valid}(\mathcal{M})$, the image $\mathcal{S}(\mathcal{M})$ satisfies $\mathrm{valid}\wedge\mathrm{closed\;2\text{-}manifold}$.
+
+Proof. Validity follows by inspection of Definition 2.5: coordinates are affine combinations of finite coordinates ($\mathrm{I_4}$), face arities are exactly $4$ ($\mathrm{I_2}$), each $q_i(f)$ carries four distinct labels by Theorem 4.5's Case B argument (in fact distinctness of $p_{v_i},p_{e_{i,i+1}},p_f,p_{e_{i-1,i}}$ is immediate from the disjoint label classes, $\mathrm{I_3}$), indices lie in $[0,|V^{\prime}|)$ by construction ($\mathrm{I_1}$), and $|V^{\prime}|\leq 2^{32}-1$ under the overflow guard (§6.4). Closure and link-homeomorphism are Theorem 4.5. $\square$
+
+4.5 Combinatorial Growth
+
+Corollary 4.8 (Growth under iteration). Write $\mathcal{M}^{L}=\mathcal{S}^{L}(\mathcal{M})$. For all-quad $\mathcal{M}$ with $\chi=2-2g$, the recurrence
+$$
+
+|F^{L}|=4|F^{L-1}|,\qquad |E^{L}|=2|E^{L-1}|+4|F^{L-1}|,\qquad |V^{L}|=|V^{L-1}|+|E^{L-1}|+|F^{L-1}|
+yields
+
+
+|F^{L}|=4^{L}|F^{0}|,\qquad |E^{L}|=2|E^{0}|+\tfrac{4}{3}(4^{L}-1)|F^{0}|,\qquad |V^{L}|=|V^{0}|+|E^{0}|+\sum_{j=0}^{L-1}\bigl(|E^{j}|+|F^{j}|\bigr).
+$$
+Peak working-set size is $\Theta(4^{L}|F^{0}|)$, and the overflow guard rejects $L$ for which $|V^{L}|>2^{32}-1$.
+
+Proof. The recurrences are Theorem 4.2 instantiated at each level; the closed forms follow by induction. The overflow guard is part of the type-level contract (§6.4). $\square$
+
+---
+
+5. The FFI Boundary: Ownership and Panic Containment
+
+The kernel is written in a language whose type system provides memory safety under the condition that no inter-language operation is unsound. We treat the FFI boundary as an algebraic interface with two obligations: (O₁) allocator identity, and (O₂) unwinding containment.
+
+5.1 Buffers and Ownership Transfer
+
+Definition 5.1 (Buffer). A buffer over element type $T$ is a triple
+\mathsf{Buf}_T\;=\;\bigl(p:\,*_{mut}T,\ \ell:\mathbb{N},\ c:\mathbb{N}\bigr),
+
+
+with $p$ the pointer to the first element, $\ell$ the logical length, and $c$ the allocated capacity. $\mathsf{Buf}_T$ is ABI-compatible with $\mathrm{Vec}\langle T\rangle$ after into_raw_parts.
+
+Definition 5.2 (Ownership). A buffer $\beta$ is owned by a runtime $R$ iff $R$ is entitled to deallocate $\beta$. We write $\mathrm{own}_{R}(\beta)$.
+
+Rule O₁ (Allocator identity). Deallocation of a buffer must be performed by the runtime that allocated it, with the same triple $(p,\ell,c)$.
+
+Rule O₂ (Unwinding containment). No unwinding action (language-level stack unwinding) may cross the FFI boundary.
+
+Theorem 5.1 (Deallocation soundness under caller discipline). Assume the caller discipline: every buffer received from the kernel is passed, exactly once, to the matching free function, and no buffer is constructed on the C++ side. Then:
+
+· (a) every kernel allocation is deallocated exactly once;
+· (b) no deallocation uses a triple $(p,\ell,c)$ different from the one produced at allocation;
+· (c) no UB arises from mis-matched len and cap.
+
+Proof. (a) and (b): let $\beta=(p,\ell,c)$ be produced by $\mathsf{into\_raw\_parts}(\mathrm{Vec})$ in the return path. By Rule O₁ and the caller discipline, $\beta$ reaches free exactly once. free executes $\mathsf{Vec::from\_raw\_parts}(p,\ell,c)$. The from_raw_parts contract requires $(p,\ell,c)$ to be a triple previously returned by into_raw_parts; by construction this holds, so reconstruction yields a well-defined $\mathrm{Vec}$ whose drop invokes the original allocator on the original allocation. Since called exactly once, deallocation occurs exactly once.
+
+(c): the triple is transmitted as a single ABI struct; because the caller stores and returns the entire struct rather than decomposing it into independent parameters, len and cap cannot be mismatched by the caller. The kernel's own output construction writes both fields from the single Vec it consumed. $\square$
+
+Remark 5.1. The kernel exposes typed free functions per buffer type, so the void-pointer anti-pattern — a single free(void*) — is excluded by construction: a void* carries neither $\ell$ nor $c$, and from_raw_parts cannot be soundly applied to it.
+
+5.2 Panic Containment
+
+Definition 5.3 (Panic mode). A build has panic mode $u$ (unwind) if panic = "unwind" is set in the active Cargo profile, and mode $a$ (abort) otherwise. Under $u$, panic! lowers to an exception dispatched via _Unwind_RaiseException; under $a$, it lowers to a call to the abort intrinsic.
+
+Theorem 5.2 (Containment under panic mode $u$). Under panic mode $u$, if every entry point wraps its body in $\mathsf{catch\_unwind}\circ\mathsf{AssertUnwindSafe}$, then no unwinding action crosses the FFI boundary, and every call returns either a success code or an error code.
+
+Proof. Let $E$ be an entry point, $B$ its body. The compiled form of $E$ is $\mathsf{match}(\mathsf{catch\_unwind}(\mathsf{AssertUnwindSafe}(B)),\ \cdot)$. Under $u$, catch_unwind installs a landing pad on the stack; an unwinding panic initiated in $B$ reaches the landing pad and is delivered to the match arm. The match arm returns an error code to the caller. No unwinding survives past the entry point. $\square$
+
+Corollary 5.3 (Absence of UB at the FFI boundary). Under panic mode $u$ and Rule O₁ caller discipline, no undefined behavior arises at the FFI boundary.
+
+Proof. Combine Theorem 5.1 (deallocation soundness) and Theorem 5.2 (no unwind crossing). The two failure classes at the boundary — mis-managed memory and non-local control transfer — are both excluded. No other boundary operation (slice construction from raw parts, null checks, forget-based ownership transfer) is invoked without its precondition being checked or established at the entry point. $\square$
+
+Remark 5.2 (Panic mode $a$). Under panic mode $a$, catch_unwind does not catch; a panic in $B$ aborts the process. This is sound but non-recoverable: no UB occurs (the process is terminated before the boundary is crossed), but no error code is returned. A build-config probe exported by the kernel reports the panic mode to the host at startup; the host declines to use the kernel if mode $a$ is reported. Theorems 5.1–5.3 are conditional on mode $u$; the mode probe makes that condition an enforced runtime precondition rather than an unchecked assumption.
+
+---
+
+6. The Boolean Operation Contract
+
+6.1 Specification
+
+Definition 6.1 (Boolean operator). For closed 2-manifolds $\mathcal{A},\mathcal{B}$ and $\circ\in\{\cup,\setminus,\cap\}$, the result $\mathcal{C}=\mathcal{A}\circ\mathcal{B}$ is specified by the contract below.
+
+Contract C-Bool. $\mathcal{C}$ satisfies:
+
+\begin{aligned}
+\text{(B\textsubscript{1})}\quad &\mathcal{C}\text{ is a closed 2-manifold, or }\mathcal{C}=\emptyset;\\
+\text{(B\textsubscript{2})}\quad &\chi(\mathcal{C})=2-2g(\mathcal{C})\ \text{for some }g\geq 0,\ \text{or }\mathcal{C}=\emptyset;\\
+\text{(B\textsubscript{3})}\quad &\mathcal{C}=\emptyset\ \Longleftrightarrow\ (\circ=\cap\wedge\mathrm{vol}(\mathcal{A}\cap\mathcal{B})=0)\ \vee\ (\circ=\setminus\wedge\mathrm{vol}(\mathcal{A}\setminus\mathcal{B})=0);\\
+\text{(B\textsubscript{4})}\quad &\mathrm{vol}_{\min}^{\circ}\leq\mathrm{vol}(\mathcal{C})\leq\mathrm{vol}_{\max}^{\circ},
+\end{aligned}
+
+
+with
+\begin{aligned}
+\mathrm{vol}_{\min}^{\cup}&=\max(\mathrm{vol}(\mathcal{A}),\mathrm{vol}(\mathcal{B})),&\mathrm{vol}_{\max}^{\cup}&=\mathrm{vol}(\mathcal{A})+\mathrm{vol}(\mathcal{B}),\\
+\mathrm{vol}_{\min}^{\cap}&=0,&\mathrm{vol}_{\max}^{\cap}&=\min(\mathrm{vol}(\mathcal{A}),\mathrm{vol}(\mathcal{B})),\\
+\mathrm{vol}_{\min}^{\setminus}&=0,&\mathrm{vol}_{\max}^{\setminus}&=\mathrm{vol}(\mathcal{A}).
+\end{aligned}
+
+The contract explicitly treats the empty mesh as a legitimate output and specifies the antecedent under which it must be produced. This is the fail-safe position: the operator either produces a value satisfying (B₁)–(B₄) or returns an error to the host, on which the host falls back to its existing exact boolean.
+
+6.2 A Wrapping Layer
+
+The v0.1 implementation of C-Bool is a wrapping layer over a manifold-guaranteed external boolean: the kernel converts both inputs to the external representation, executes the operation, converts back to $\mathsf{ValidatedMesh}$, checks (B₁)–(B₄), and returns either the value or $\mathsf{Err}(\mathsf{BooleanFailed})$. The wrapper contributes: input validation via the smart constructor of §3; closure and link verification; volume bound checks; and total-function semantics at the FFI layer (§5). It does not contribute a new boolean algorithm.
+
+6.3 On the Native Algorithm
+
+A native exact boolean — the arrangement and classification of surface patches under exact predicates, followed by re-meshing — is a research contribution orthogonal to the present theory. The contract C-Bool is stated independently of any algorithm, so the wrapper and any future native implementation can be differentially verified against it. This is a deliberate separation: correctness of the interface is proved once (§6.1); correctness of a particular implementation is a separate falsifiable claim (§7).
+
+---
+
+7. Verification as a Falsifiable Discipline
+
+The claims established in §3–§5 are theorems under stated hypotheses. Implementation conformance to them is not a theorem; it is a set of falsifiable claims.
+
+Definition 7.1 (Claim). A claim is a quadruple $(\text{hypothesis},\ \text{predicate},\ \text{test},\ \text{criterion})$ such that the predicate is a decidable function of a test execution and the criterion is an inequality or an equality on the test's observable outcome.
+
+Definition 7.2 (Falsification). A claim is falsified iff the test terminates in a state violating the criterion.
+
+Claim Hypothesis Predicate Test Criterion
+$\mathsf{T_1}$ Unit cube input Conformance to Theorem 4.2 Deterministic run $\|V\|=26,\ \|F\|=24,\ \chi=2$
+$\mathsf{T_2}$ Arbitrary finite input Totality of $\mathsf{new}$ Property test, $10^4$ cases No panic; $\mathsf{Ok}\Rightarrow\mathrm{valid}$
+$\mathsf{T_3}$ Closed cube, $L\in\{1,2,3\}$ Well-typedness of $\mathcal{S}^{L}$ Property test, $10^3$ cases All faces are quads; indices in bounds
+$\mathsf{T_4}$ Adversarial inputs $\mathrm{C\text{-}Bool}$ Differential test vs. reference boolean No failure of (B₁)–(B₄)
+$\mathsf{T_5}$ Fuzz-target inputs, 24 h Absence of UB Fuzz under Miri (small cases) Zero crashes; zero UB reports
+$\mathsf{T_6}$ FFI usage in host Deallocation soundness ASan run of host Zero leaks; zero double-frees
+$\mathsf{T_7}$ FFI usage in host Panic containment Host-side recovery on injected panic Host observes error code, not unwind
+
+Remark 7.1 (Measurement versus assertion). Performance claims are not part of the theory; they are measurements, and are stated as requirements on measurement: the host's native implementation must be benchmarked on the target hardware before any parity claim is made. No numerical baseline is asserted by the theory.
+
+Remark 7.2 (Differential subdivision). For $\mathsf{T_3}$, conformance to Definition 2.5 is checked against a recorded reference output of a trusted subdivision implementation on the same input; the criterion is the maximum vertex deviation under an appropriate norm, and this is the empirical counterpart of Theorem 4.7.
+
+---
+
+8. Discussion
+
+The three components of the theory — the construct-checked type, the topological algebra of the subdivision step, and the FFI boundary discipline — are mutually reinforcing.
+
+The type (§3) reduces the correctness obligation for downstream code to a finite set of predicate checks at a single boundary. Totality and encapsulation together imply that no algorithmic code path downstream of construction needs to re-check (I₁)–(I₅).
+
+The algebra (§4) establishes that $\mathcal{S}$ is a well-typed endomorphism on the space of closed, valid 2-manifolds: it maps the domain to itself, preserves every invariant in Definition 2.2, preserves $\chi$ and hence genus, and produces a well-defined combinatorial growth. The link-homeomorphism proof is the load-bearing element — closure alone is not sufficient to establish the manifold property, as the boundary structure at higher-valence vertices can fail to be a simple cycle even when every edge has two faces.
+
+The boundary (§5) closes the two remaining failure modes at the inter-language seam: deallocation identity (which the void-pointer discipline leaves open) and unwinding (which the C++ side cannot observe without containment). Theorems 5.1–5.3 are conditional on caller discipline and on panic mode $u$; the kernel enforces the latter through a build-config probe and cannot enforce the former, but expresses it as an assumption of the soundness claim rather than an implicit trust.
+
+The contract for the boolean (§6) is the interface at which the theory connects to an implementation it does not itself provide. That the interface is specified independently of any algorithm — and that the empty-output case is treated as legitimate rather than forbidden — is what makes the wrapper testable against future native implementations.
+
+The falsifiability discipline (§7) is the operational counterpart of the theory. Claims $\mathsf{T_1}$–$\mathsf{T_7}$ are the ways in which the implementation can fail to realize the theory; each is a test whose failure has a specific interpretation. The theory is useful precisely because it specifies what those failures would mean.
+
+Directions of further work. Three natural extensions arise. First, the scope predicate of Definition 2.3 excludes boundaries; extending $\mathcal{S}$ to manifolds with boundary requires vertex classification (interior, boundary, corner, crease) with corresponding vertex rules, and the link-homeomorphism proof must be replaced by a link-is-$S^{1}$-or-interval analysis at each boundary vertex. Second, native exact boolean algorithms can be specified at the contract level of §6 and verified against it, independent of the wrapper. Third, the construct-checked pattern of §3 extends beyond the (I₁)–(I₅) invariants: attributes such as UV coordinates, vertex groups, and sharp-edge tags satisfy analogous referential-integrity predicates, and the module-privacy construction applies to any conjunction $\mathcal{I}$ whose individual conjuncts are decidable in bounded time per element.
+
+Appendix A — Notation and Formal Conventions
+
+A.1 Sets, Cardinalities, and Logical Operators
+
+Symbol Definition
+$\mathbb{N}$ Nonnegative integers $\{0,1,2,\ldots\}$
+$\mathbb{Z}_{2^{32}}$ $\{0,1,\ldots,2^{32}-1\}$
+$\lvert X \rvert$ Cardinality of a finite set $X$
+$\operatorname{set}(f)$ The set of distinct elements of a tuple $f$
+$X \sqcup Y$ Disjoint union (tagged coproduct) of $X$ and $Y$
+$\varnothing$ Empty set
+$\wedge,\ \vee,\ \neg$ Conjunction, disjunction, negation
+$\Longleftrightarrow$ Logical equivalence
+
+A.2 Mesh Entities
+
+Symbol Definition
+$\mathcal{M} = (V,F)$ Indexed mesh; $V \subset \mathbb{R}^3$ finite, $F$ face set
+$E$ Undirected edge set induced by $F$
+$\partial f$ Boundary edge set of face $f$
+$\lvert f \rvert$ Arity (number of vertices) of face $f$
+$I(e)$ Incidence multiset $\{f \in F : e \subset \partial f\}$
+$F_v$ Faces incident to vertex $v$
+$M_v$ Midpoints of edges incident to $v$
+$n$ Valence of a vertex (number of incident edges)
+$\chi(\mathcal{M})$ Euler characteristic $\lvert V \rvert - \lvert E \rvert + \lvert F \rvert$
+$g$ Genus; $\chi = 2 - 2g$ for a closed orientable 2-manifold
+
+The Euler characteristic is a topological invariant: for a closed orientable 2-manifold it satisfies $\chi = 2 - 2g$, where $g$ is the genus (number of handles). For a surface homeomorphic to a sphere, $\chi = 2$; for a torus, $\chi = 0$.
+
+A.3 Subdivision Notation
+
+Symbol Definition
+$\mathcal{S}(\mathcal{M})$ One-step Catmull–Clark refinement
+$V^{\prime}, E^{\prime}, F^{\prime}$ Vertex, edge, face sets of the refined mesh
+$p_v$ Updated point of original vertex $v \in V$
+$p_e$ Edge point of $e \in E$
+$p_f$ Face point of $f \in F$
+$\mathcal{M}^{L}$ $L$-fold iterated refinement $\mathcal{S}^{L}(\mathcal{M})$
+$q_i(f)$ $i$-th quad generated by face $f$
+$e_{i,j}$ Edge $\{v_i,v_j\}$ within a face, indices modulo $\lvert f \rvert$
+
+A.4 Predicates and Operators
+
+Symbol Definition
+$\mathrm{valid}(\mathcal{M})$ Conjunction of invariants (I₁)–(I₅), Definition 2.2
+$\mathrm{closed}(\mathcal{M})$ $\forall e \in E:\ \lvert I(e) \rvert = 2$
+$\mathrm{manifold}_2(\mathcal{M})$ Closed with every vertex link homeomorphic to $S^1$
+$\mathrm{vol}(\mathcal{C})$ Signed volume of a closed mesh $\mathcal{C}$
+$\kappa(a,b)$ Canonical edge key $(\min(a,b),\max(a,b))$
+$\Lambda(w)$ Link graph of vertex $w \in V^{\prime}$
+
+A.5 FFI and Runtime
+
+Symbol Definition
+$\mathsf{Result}\langle A,B\rangle$ Sum type with variants $\mathsf{Ok}(A)$, $\mathsf{Err}(B)$
+$\mathsf{Buf}_T$ Buffer triple $(p,\ell,c)$ over element type $T$
+$\mathrm{own}_R(\beta)$ Runtime $R$ owns buffer $\beta$
+$u,\ a$ Panic modes: unwind, abort
+$\mathsf{catch\_unwind}$ Stack-unwinding trap
+
+---
+
+Appendix B — Deferred Proofs
+
+B.1 Combinatorial vs Geometric Identity
+
+The refinement operator of Definition 2.5 produces a combinatorial vertex set from three labelled families. Disjointness is a property of labels, not of coordinate vectors.
+
+Definition B.1 (Combinatorial vertex set). For a valid mesh $\mathcal{M} = (V,F)$ with induced edge set $E$,
+V^{\prime}_{\mathrm{comb}} \;=\; \underbrace{\{(v,\mathrm{orig}) : v \in V\}}_{V} \;\sqcup\; \underbrace{\{(e,\mathrm{edge}) : e \in E\}}_{E} \;\sqcup\; \underbrace{\{(f,\mathrm{face}) : f \in F\}}_{F}.
+
+Definition B.2 (Geometric realization). The map $\phi : V^{\prime}_{\mathrm{comb}} \to \mathbb{R}^3$ is defined by
+\phi(v,\mathrm{orig}) = p_v,\qquad \phi(e,\mathrm{edge}) = p_e,\qquad \phi(f,\mathrm{face}) = p_f
+
+
+with $p_v, p_e, p_f$ as in Definition 2.5.
+
+Proposition B.1 (Label injectivity). The inclusions $V \hookrightarrow V^{\prime}_{\mathrm{comb}}$, $E \hookrightarrow V^{\prime}_{\mathrm{comb}}$, $F \hookrightarrow V^{\prime}_{\mathrm{comb}}$ are injective and their images are pairwise disjoint.
+
+Proof. Each inclusion is $x \mapsto (x,\mathrm{tag}(x))$ for a class tag. Distinct tags yield distinct tuples by definition of disjoint union, and $(x,\mathrm{tag}(x)) = (y,\mathrm{tag}(y))$ forces $x=y$. $\square$
+
+Remark B.1. The map $\phi$ need not be injective: a face point can coincide with a vertex point in degenerate configurations. All theorems of §4 are statements about $V^{\prime}_{\mathrm{comb}}$, not $\phi(V^{\prime}_{\mathrm{comb}})$, so they hold independently of geometric coincidences. Throughout §4, “$V^{\prime}$” denotes $V^{\prime}_{\mathrm{comb}}$.
+
+B.2 Well-Definedness of the Cyclic Order
+
+The link analysis at $p_v$ in Theorem 4.5 requires a cyclic order of edges around a vertex.
+
+Proposition B.2 (Existence of cyclic order). Let $\mathcal{M}$ be a closed 2-manifold and $v \in V$. Then the edges incident to $v$ admit a cyclic order $e_1,\ldots,e_n$ (indices modulo $n$) such that $e_j$ and $e_{j+1}$ co-bound a face $f_j \in F_v$, and $j \mapsto f_j$ is a bijection onto $F_v$.
+
+Proof. Since $\mathcal{M}$ is a closed 2-manifold, the link $\Lambda(v)$ is a graph homeomorphic to $S^1$. Its vertices are the edges incident to $v$; its edges are pairs of incident edges co-bounding a face. A graph homeomorphic to $S^1$ is a cycle $C_n$ on $n \geq 3$ vertices. Enumerating $C_n$ cyclically yields the required order. $\square$
+
+Corollary B.3. The cyclic order is unique up to reversal.
+
+B.3 The Handshake Identity
+
+Lemma B.4 (Refined handshake). For a closed 2-manifold $\mathcal{M} = (V,F)$ with edge set $E$,
+\sum_{f \in F} \lvert f \rvert \;=\; 2\lvert E \rvert.
+
+Proof. Let $\mathcal{I} = \{(f,e) \in F \times E : e \in \partial f\}$. Count $\lvert \mathcal{I} \rvert$ in two ways.
+
+By faces. Each face $f$ of arity $k_f$ has $k_f$ boundary edges; summing gives $\sum_f \lvert f \rvert$.
+
+By edges. Closure gives $\lvert I(e) \rvert = 2$ for each $e \in E$; summing gives $2\lvert E \rvert$.
+
+Equating the two counts yields the identity. $\square$
+
+Corollary B.5. If all faces are quads ($\lvert f \rvert = 4$), then $\lvert E \rvert = 2\lvert F \rvert$ and $\chi = \lvert V \rvert - \lvert F \rvert$.
+
+B.4 Injectivity of the Spoke Map
+
+Proposition B.6. Define $\sigma : \{(e,f) : f \in F,\ e \in \partial f\} \to \mathcal{P}_2(V^{\prime}_{\mathrm{comb}})$ by $\sigma(e,f) = \{p_e,p_f\}$. Then $\sigma$ is injective.
+
+Proof. Suppose $\sigma(e,f) = \sigma(e^{\prime},f^{\prime})$. By Proposition B.1, $\mathrm{Im}(\iota_E)$ and $\mathrm{Im}(\iota_F)$ are disjoint, so $\{p_e,p_f\}$ contains exactly one element from each image. Hence $p_e = p_{e^{\prime}}$ and $p_f = p_{f^{\prime}}$, forcing $e=e^{\prime}$ and $f=f^{\prime}$. $\square$
+
+B.5 Orientability Preservation
+
+Definition B.3 (Orientation). $\mathcal{M}$ is orientable iff each face can be assigned a cyclic orientation such that for every $e \in E$ with $I(e) = \{f_1,f_2\}$, the boundaries of $f_1$ and $f_2$ traverse $e$ in opposite directions.
+
+Proposition B.7. If $\mathcal{M}$ is orientable and closed, then $\mathcal{S}(\mathcal{M})$ is orientable.
+
+Proof. Given an orientation of $\mathcal{M}$, orient each new face $q_i(f)$ by
+p_{v_i} \to p_{e_{i,i+1}} \to p_f \to p_{e_{i-1,i}} \to p_{v_i}.
+
+
+Check consistency across each edge of $\mathcal{S}(\mathcal{M})$. For a spoke $\{p_e,p_f\}$ within face $f$, the quads at the two endpoints of $e$ traverse the spoke in opposite directions. For a split edge $\{p_{v_a},p_e\}$ from $e = \{v_a,v_b\}$ with $I(e) = \{f_1,f_2\}$, the original orientation traverses $e$ oppositely in $f_1$ and $f_2$, and the subdivision preserves this opposition. Hence every edge is traversed oppositely by its two incident faces, so $\mathcal{S}(\mathcal{M})$ is orientable. $\square$
+
+B.6 Index Arithmetic Safety
+
+Proposition B.8. Under (I₅) with $\mu = 2^{32}-1$, and after $L$ refinements on a closed 2-manifold, the check $\lvert V^{L-1} \rvert + \lvert E^{L-1} \rvert + \lvert F^{L-1} \rvert \leq \mu$ is decidable in constant time and rejects any $L$ for which $\mathcal{S}^{L}(\mathcal{M})$ would violate (I₅). Arithmetic in usize cannot overflow before the check on 64-bit targets; on 32-bit targets, checked addition is used.
+
+Proof. By induction, each of the three cardinalities is at most $\mu$. Under 64-bit usize, $3\mu < 2^{34} \ll 2^{64}$. Under 32-bit usize, checked_add detects overflow before the comparison to $\mu$. $\square$
+
+---
+
+Appendix C — Implementation Reference
+
+C.1 The Validated Type
+
+```rust
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MeshError {
+    NonFiniteVertex,
+    InvalidFaceLen(usize),
+    IndexOutOfBounds(usize, u32),
+    DuplicateVertexInFace(usize),
+    VertexCountOverflow,
+    NonClosedMesh,
+    InternalTopologyMismatch,
+    BooleanFailed,
+    PanicCaught,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Face {
+    pub(crate) verts: [u32; 4],
+    pub(crate) len: u8,
+}
+
+impl Face {
+    #[inline]
+    pub fn as_slice(&self) -> &[u32] { &self.verts[..self.len as usize] }
+}
+
+#[derive(Clone, Debug)]
+pub struct ValidatedMesh {
+    verts: Vec<[f64; 3]>,
+    faces: Vec<Face>,
+}
+
+impl ValidatedMesh {
+    pub fn new(verts: Vec<[f64; 3]>, faces: Vec<Vec<u32>>) -> Result<Self, MeshError> {
+        let nverts = u32::try_from(verts.len()).map_err(|_| MeshError::VertexCountOverflow)?;
+        for v in &verts {
+            if !v.iter().all(|x| x.is_finite()) {
+                return Err(MeshError::NonFiniteVertex);
+            }
+        }
+        let mut checked = Vec::with_capacity(faces.len());
+        for (idx, f) in faces.into_iter().enumerate() {
+            if f.len() != 3 && f.len() != 4 {
+                return Err(MeshError::InvalidFaceLen(idx));
+            }
+            for &v in &f {
+                if v >= nverts { return Err(MeshError::IndexOutOfBounds(idx, v)); }
+            }
+            for i in 0..f.len() {
+                for j in (i + 1)..f.len() {
+                    if f[i] == f[j] {
+                        return Err(MeshError::DuplicateVertexInFace(idx));
+                    }
+                }
+            }
+            let mut arr = [0u32; 4];
+            arr[..f.len()].copy_from_slice(&f);
+            checked.push(Face { verts: arr, len: f.len() as u8 });
+        }
+        Ok(Self { verts, faces: checked })
+    }
+    #[inline] pub fn verts(&self) -> &[[f64; 3]] { &self.verts }
+    #[inline] pub fn faces(&self) -> &[Face] { &self.faces }
+    #[inline] pub fn nverts(&self) -> usize { self.verts.len() }
+    #[inline] pub fn nfaces(&self) -> usize { self.faces.len() }
+}
+```
+
+C.2 The Refinement Operator
+
+The edge table canonicalises undirected edges via $\kappa(a,b) = (\min(a,b),\max(a,b))$ and enforces closure (every edge has exactly two incident faces). For a closed 2-manifold, the three point families are well-defined and the count identities of Theorem 4.2 hold.
+
+```rust
+use rayon::prelude::*;
+use std::collections::HashMap;
+
+#[inline]
+pub(crate) fn canonical_edge(a: u32, b: u32) -> (u32, u32) {
+    if a < b { (a, b) } else { (b, a) }
+}
+
+struct EdgeTable {
+    map: HashMap<(u32, u32), u32>,
+    ordered: Vec<((u32, u32), [usize; 2], u8)>,
+}
+
+impl EdgeTable {
+    #[inline]
+    fn id_of(&self, a: u32, b: u32) -> Option<u32> {
+        self.map.get(&canonical_edge(a, b)).copied()
+    }
+}
+
+fn build_edge_table(mesh: &ValidatedMesh) -> Result<EdgeTable, MeshError> {
+    let mut map = HashMap::new();
+    let mut ordered: Vec<((u32, u32), [usize; 2], u8)> = Vec::new();
+    for (fi, face) in mesh.faces().iter().enumerate() {
+        let vs = face.as_slice();
+        let k = vs.len();
+        for i in 0..k {
+            let key = canonical_edge(vs[i], vs[(i + 1) % k]);
+            match map.get(&key) {
+                None => {
+                    let id = u32::try_from(ordered.len())
+                        .map_err(|_| MeshError::VertexCountOverflow)?;
+                    map.insert(key, id);
+                    ordered.push((key, [fi, usize::MAX], 1));
+                }
+                Some(&id) => {
+                    let slot = &mut ordered[id as usize];
+                    if slot.2 >= 2 { return Err(MeshError::NonClosedMesh); }
+                    slot.1[1] = fi;
+                    slot.2 += 1;
+                }
+            }
+        }
+    }
+    if ordered.iter().any(|(_, _, c)| *c != 2) {
+        return Err(MeshError::NonClosedMesh);
+    }
+    Ok(EdgeTable { map, ordered })
+}
+
+fn face_centroid(verts: &[[f64; 3]], face: &Face) -> [f64; 3] {
+    let vs = face.as_slice();
+    let inv = 1.0 / vs.len() as f64;
+    let mut acc = [0.0; 3];
+    for &vi in vs {
+        let v = verts[vi as usize];
+        acc[0] += v[0]; acc[1] += v[1]; acc[2] += v[2];
+    }
+    [acc[0]*inv, acc[1]*inv, acc[2]*inv]
+}
+
+fn edge_point(verts: &[[f64; 3]], fpts: &[[f64; 3]], key: (u32, u32), adj: [usize; 2]) -> [f64; 3] {
+    let (a, b) = key;
+    let va = verts[a as usize]; let vb = verts[b as usize];
+    let f1 = fpts[adj[0]]; let f2 = fpts[adj[1]];
+    [0.25*(va[0]+vb[0]+f1[0]+f2[0]),
+     0.25*(va[1]+vb[1]+f1[1]+f2[1]),
+     0.25*(va[2]+vb[2]+f1[2]+f2[2])]
+}
+
+fn interior_vertex_point(mesh: &ValidatedMesh, fpts: &[[f64; 3]], table: &EdgeTable, v: usize) -> [f64; 3] {
+    let v32 = v as u32;
+    let mut q = [0.0f64; 3]; let mut r = [0.0f64; 3];
+    let mut nfaces = 0usize; let mut nedges = 0usize;
+    for (key, adj, _) in &table.ordered {
+        if key.0 == v32 || key.1 == v32 {
+            let other = if key.0 == v32 { key.1 } else { key.0 };
+            let vo = mesh.verts()[other as usize]; let vv = mesh.verts()[v];
+            r[0] += 0.5*(vv[0]+vo[0]); r[1] += 0.5*(vv[1]+vo[1]); r[2] += 0.5*(vv[2]+vo[2]);
+            nedges += 1;
+            for &fi in adj.iter() {
+                if fi != usize::MAX {
+                    q[0] += fpts[fi][0]; q[1] += fpts[fi][1]; q[2] += fpts[fi][2];
+                    nfaces += 1;
+                }
+            }
+        }
+    }
+    let n = nedges as f64; let nn = nfaces as f64;
+    let vv = mesh.verts()[v];
+    let mut out = [0.0; 3];
+    for d in 0..3 { out[d] = (q[d]/nn + 2.0*r[d]/n + (n-3.0)*vv[d]) / n; }
+    out
+}
+
+pub fn subdivide_once(mesh: &ValidatedMesh) -> Result<ValidatedMesh, MeshError> {
+    let nv = mesh.nverts(); let nf = mesh.nfaces();
+    let fpts: Vec<[f64; 3]> = mesh.faces().par_iter()
+        .map(|f| face_centroid(mesh.verts(), f)).collect();
+    let table = build_edge_table(mesh)?;
+    let ne = table.ordered.len();
+    let total = nv.checked_add(ne).and_then(|s| s.checked_add(nf))
+        .ok_or(MeshError::VertexCountOverflow)?;
+    let _ = u32::try_from(total).map_err(|_| MeshError::VertexCountOverflow)?;
+    let nv_u32 = u32::try_from(nv).map_err(|_| MeshError::VertexCountOverflow)?;
+    let ne_u32 = u32::try_from(ne).map_err(|_| MeshError::VertexCountOverflow)?;
+    let epts: Vec<[f64; 3]> = table.ordered.par_iter()
+        .map(|(k, adj, _)| edge_point(mesh.verts(), &fpts, *k, *adj)).collect();
+    let vpts: Vec<[f64; 3]> = (0..nv).into_par_iter()
+        .map(|v| interior_vertex_point(mesh, &fpts, &table, v)).collect();
+    let mut new_verts = Vec::with_capacity(total);
+    new_verts.extend(vpts); new_verts.extend(epts); new_verts.extend(fpts);
+    let mut new_faces_raw: Vec<Vec<u32>> = Vec::with_capacity(nf.saturating_mul(4));
+    for (fi, face) in mesh.faces().iter().enumerate() {
+        let k = face.len as usize;
+        let fi_u32 = u32::try_from(fi).map_err(|_| MeshError::VertexCountOverflow)?;
+        let fp_idx = nv_u32 + ne_u32 + fi_u32;
+        let vs = face.as_slice();
+        for i in 0..k {
+            let v_curr = vs[i]; let v_next = vs[(i+1)%k]; let v_prev = vs[(i+k-1)%k];
+            let e_curr = table.id_of(v_curr, v_next)
+                .ok_or(MeshError::InternalTopologyMismatch)? + nv_u32;
+            let e_prev = table.id_of(v_prev, v_curr)
+                .ok_or(MeshError::InternalTopologyMismatch)? + nv_u32;
+            new_faces_raw.push(vec![v_curr, e_curr, fp_idx, e_prev]);
+        }
+    }
+    ValidatedMesh::new(new_verts, new_faces_raw)
+}
+
+pub fn subdivide(mut mesh: ValidatedMesh, levels: u32) -> Result<ValidatedMesh, MeshError> {
+    if levels > 8 { return Err(MeshError::VertexCountOverflow); }
+    for _ in 0..levels { mesh = subdivide_once(&mesh)?; }
+    Ok(mesh)
+}
+```
+
+Remark C.1. interior_vertex_point is $O(\lvert E \rvert)$ per vertex in this reference version; a $O(\lvert F \rvert)$ variant using per-vertex incidence lists is a mechanical optimisation that preserves all theorems of §4.
+
+C.3 The FFI Boundary
+
+The buffer triple $(p,\ell,c)$ — pointer, length, capacity — is the only sound way to transfer Vec ownership across the boundary. A void-pointer free function is unsound because it carries neither $\ell$ nor $c$, and Vec::from_raw_parts requires both. Passing the triple as a single #[repr(C)] struct prevents the caller from mismatching len and cap; the failure mode where from_raw_parts(ptr, len, len) is called on a vector with cap > len is undefined behavior.
+
+```rust
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::slice;
+
+#[repr(C)] #[derive(Copy, Clone, Debug)]
+pub struct BrgkVertexArray { pub ptr: *mut [f64; 3], pub len: usize, pub cap: usize }
+
+#[repr(C)] #[derive(Copy, Clone, Debug)]
+pub struct BrgkFaceArray { pub ptr: *mut Face, pub len: usize, pub cap: usize }
+
+impl Default for BrgkVertexArray {
+    fn default() -> Self { Self { ptr: std::ptr::null_mut(), len: 0, cap: 0 } }
+}
+impl Default for BrgkFaceArray {
+    fn default() -> Self { Self { ptr: std::ptr::null_mut(), len: 0, cap: 0 } }
+}
+
+fn into_vertex_array(mut v: Vec<[f64; 3]>) -> BrgkVertexArray {
+    let out = BrgkVertexArray { ptr: v.as_mut_ptr(), len: v.len(), cap: v.capacity() };
+    std::mem::forget(v); out
+}
+fn into_face_array(mut f: Vec<Face>) -> BrgkFaceArray {
+    let out = BrgkFaceArray { ptr: f.as_mut_ptr(), len: f.len(), cap: f.capacity() };
+    std::mem::forget(f); out
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn brgk_free_vertex_array(buf: BrgkVertexArray) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !buf.ptr.is_null() {
+            drop(Vec::from_raw_parts(buf.ptr, buf.len, buf.cap));
+        }
+    }));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn brgk_free_face_array(buf: BrgkFaceArray) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !buf.ptr.is_null() {
+            drop(Vec::from_raw_parts(buf.ptr, buf.len, buf.cap));
+        }
+    }));
+}
+
+fn map_mesh_error(err: &MeshError) -> i32 {
+    match err {
+        MeshError::NonFiniteVertex => 1, MeshError::InvalidFaceLen(_) => 2,
+        MeshError::IndexOutOfBounds(_, _) => 3, MeshError::DuplicateVertexInFace(_) => 4,
+        MeshError::VertexCountOverflow => 5, MeshError::NonClosedMesh => 6,
+        MeshError::InternalTopologyMismatch => 7, MeshError::BooleanFailed => 8,
+        MeshError::PanicCaught => 9,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn brgk_mesh_subdivide(
+    verts_ptr: *const [f64; 3], nverts: usize,
+    faces_ptr: *const Face, nfaces: usize, levels: u32,
+    out_verts: *mut BrgkVertexArray, out_faces: *mut BrgkFaceArray,
+) -> i32 {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if out_verts.is_null() || out_faces.is_null() { return -1; }
+        *out_verts = BrgkVertexArray::default();
+        *out_faces = BrgkFaceArray::default();
+        if (nverts > 0 && verts_ptr.is_null()) || (nfaces > 0 && faces_ptr.is_null()) { return -2; }
+        let vs: &[[f64; 3]] = if nverts == 0 { &[] } else { slice::from_raw_parts(verts_ptr, nverts) };
+        let fs: &[Face] = if nfaces == 0 { &[] } else { slice::from_raw_parts(faces_ptr, nfaces) };
+        let raw: Vec<Vec<u32>> = fs.iter().map(|f| f.as_slice().to_vec()).collect();
+        let mesh = match ValidatedMesh::new(vs.to_vec(), raw) {
+            Ok(m) => m, Err(e) => return map_mesh_error(&e),
+        };
+        let out = match if levels <= 1 { subdivide_once(&mesh) } else { subdivide(mesh, levels) } {
+            Ok(s) => s, Err(e) => return map_mesh_error(&e),
+        };
+        *out_verts = into_vertex_array(out.verts().to_vec());
+        *out_faces = into_face_array(out.faces().iter().copied().collect());
+        0
+    }));
+    res.unwrap_or_else(|_| map_mesh_error(&MeshError::PanicCaught))
+}
+
+#[no_mangle]
+pub extern "C" fn brgk_build_config() -> i32 {
+    if cfg!(panic = "unwind") { 0 } else { 1 }
+}
+```
+
+Panic containment is conditional on panic = "unwind": catch_unwind catches only unwinding panics, not aborts. The build-config probe makes this condition a runtime-checkable precondition: the host must refuse to invoke the kernel if the probe returns $1$ (abort mode).
+
+---
+
+Appendix D — FFI ABI Specification
+
+D.1 Struct Layout
+
+Both buffer structs are #[repr(C)] with field order (ptr, len, cap) and field types (*mut T, usize, usize):
+
+Struct Field Offset (64-bit) Offset (32-bit)
+BrgkVertexArray ptr 0 0
+ len 8 4
+ cap 16 8
+BrgkFaceArray ptr 0 0
+ len 8 4
+ cap 16 8
+
+Size: 24 bytes (64-bit), 12 bytes (32-bit). Alignment: 8 bytes (64-bit), 4 bytes (32-bit). The Face type has size 20 bytes and alignment 4.
+
+D.2 Error Codes
+
+Code Variant Host action
+0 success Consume output; free both buffers.
+−1 null output pointer Programming error; abort.
+−2 null input with non-zero length Programming error; abort.
+1 NonFiniteVertex Reject input.
+2 InvalidFaceLen Reject input.
+3 IndexOutOfBounds Reject input.
+4 DuplicateVertexInFace Reject input.
+5 VertexCountOverflow Reduce level count or split mesh.
+6 NonClosedMesh Scope violation; use host fallback.
+7 InternalTopologyMismatch Kernel defect; report; fallback.
+8 BooleanFailed Use host fallback.
+9 PanicCaught Kernel defect; report; abort host operation.
+
+D.3 Build-Config and ABI Versioning
+
+The host must call brgk_build_config() at load time and refuse to proceed if the return value is not $0$. The kernel must also export brgk_abi_version() -> u32; the host checks it against the version it was compiled against. The kernel and host must be compiled for the same target triple, because buffer layouts depend on usize width. Static linkage is preferred to dynamic linkage: dynamic linkage relocates the panic boundary across a shared-object boundary and complicates the timing of the build-config probe.
+
+---
+
+Appendix E — Falsifiability Instruments
+
+E.1 Property Testing
+
+Generator for $V$. proptest::collection::vec(proptest::array::uniform3(proptest::num::f64::ANY), 0..32), covering finite, infinite, NaN, and denormal coordinates.
+
+Generator for $F$. proptest::collection::vec(proptest::collection::vec(0u32..40, 0..6), 0..24), covering valid arities $\{3,4\}$ and invalid arities $\{0,1,2,5\}$, and both in-bounds and out-of-bounds indices.
+
+Criterion for totality. For every generated input, ValidatedMesh::new terminates; no panic; if $\mathsf{Ok}(m)$, then $\mathrm{valid}(m)$ holds.
+
+Criterion for refinement well-typedness. For the unit cube and $L \in \{1,2,3\}$, all output faces have arity $4$, all indices lie in $[0,\lvert V^{L} \rvert)$, and $\chi(\mathcal{M}^{L}) = 2$.
+
+E.2 Fuzzing
+
+Harness. libfuzzer-sys targeting brgk_mesh_subdivide. The first eight bytes of the input are interpreted as nverts: u32 and nfaces: u32 (little-endian), clamped to the remaining buffer length. The remainder is parsed as nverts triples of f64 followed by nfaces quadruples of u32. Criterion: no aborts, no undefined behavior (Miri, small cases), no memory growth across iterations.
+
+E.3 Miri
+
+Run under cargo +nightly miri test with MIRIFLAGS=-Zmiri-disable-isolation -Zmiri-symbolic-alignment-check on small inputs. Criterion: zero undefined behavior reports.
+
+E.4 AddressSanitizer
+
+Compile the host with -fsanitize=address and link the ASan-instrumented Rust static library. Run the integration suite. Criterion: no leak report at process exit and no use-after-free report.
+
+E.5 Differential Subdivision
+
+Reference. Recorded outputs of a trusted subdivision implementation on the unit cube, the subdivided cube at $L=1$, the octahedron, the tetrahedron, and the torus. Reference outputs are re-indexed to the kernel’s convention: originals in $[0,\lvert V \rvert)$, edges in $[\lvert V \rvert,\lvert V \rvert+\lvert E \rvert)$, faces in $[\lvert V \rvert+\lvert E \rvert,\lvert V \rvert+\lvert E \rvert+\lvert F \rvert)$.
+
+Protocol. Compute $\varepsilon_{\max} = \max_i \lVert \phi^{\mathrm{ref}}_i - \phi^{\mathrm{kern}}_i \rVert_2$ over aligned vertices.
+
+Criterion. $\varepsilon_{\max} \leq 10^{-4}$ for $L \leq 3$ on all curated inputs.
+
+E.6 Panic Containment
+
+A test entry point panics deterministically after a successful parse. The host invokes the entry point, observes the return value, and asserts it equals map_mesh_error(&MeshError::PanicCaught). Criterion: the host observes $9$, not an unwind.
+
+---
+
+Appendix F — Worked Example: Unit Cube
+
+F.1 Input
+
+Vertices:
+\begin{array}{llll}
+v_0=(0,0,0), & v_1=(1,0,0), & v_2=(1,1,0), & v_3=(0,1,0),\\
+v_4=(0,0,1), & v_5=(1,0,1), & v_6=(1,1,1), & v_7=(0,1,1).
+\end{array}
+
+
+Faces:
+\begin{array}{lll}
+f_0=(0,3,2,1), & f_1=(4,5,6,7), & f_2=(0,1,5,4),\\
+f_3=(2,3,7,6), & f_4=(0,4,7,3), & f_5=(1,2,6,5).
+\end{array}
+
+
+Edges: twelve canonical keys $\{0,1\},\{0,3\},\{0,4\},\{1,2\},\{1,5\},\{2,3\},\{2,6\},\{3,7\},\{4,5\},\{4,7\},\{5,6\},\{6,7\}$.
+
+F.2 Face Points
+
+Each face point is the centroid of its face:
+p_{f_0}=(\tfrac12,\tfrac12,0),\ p_{f_1}=(\tfrac12,\tfrac12,1),\ p_{f_2}=(\tfrac12,0,\tfrac12),\ p_{f_3}=(\tfrac12,1,\tfrac12),\ p_{f_4}=(0,\tfrac12,\tfrac12),\ p_{f_5}=(1,\tfrac12,\tfrac12).
+
+F.3 Edge Points
+
+For each edge $e$, $p_e = \tfrac14(v_a+v_b+p_{f_{\mathrm{first}}}+p_{f_{\mathrm{second}}})$. Example: edge $\{0,1\}$ incident to $f_0$ and $f_2$:
+p_{\{0,1\}} = \tfrac14\bigl((0,0,0)+(1,0,0)+(\tfrac12,\tfrac12,0)+(\tfrac12,0,\tfrac12)\bigr) = (\tfrac12,\tfrac18,\tfrac18).
+
+F.4 Vertex Points
+
+Cube vertices have valence $n=3$, so the rule specialises to $p_v = (Q+2R)/3$ with $Q = \tfrac13\sum_{f\in F_v}p_f$ and $R = \tfrac13\sum_{m\in M_v}m$. At $v_0=(0,0,0)$:
+Q = \tfrac13\bigl((\tfrac12,\tfrac12,0)+(\tfrac12,0,\tfrac12)+(0,\tfrac12,\tfrac12)\bigr) = (\tfrac13,\tfrac13,\tfrac13),
+
+
+R = \tfrac13\bigl((\tfrac12,0,0)+(0,\tfrac12,0)+(0,0,\tfrac12)\bigr) = (\tfrac16,\tfrac16,\tfrac16),
+
+
+p_{v_0} = \tfrac13\bigl[(\tfrac13,\tfrac13,\tfrac13)+2(\tfrac16,\tfrac16,\tfrac16)\bigr] = (\tfrac29,\tfrac29,\tfrac29).
+
+
+All coordinates lie in $[0,1]$, as required by the convex-hull property of the scheme; the centroid of the eight $p_v$ points is $(\tfrac12,\tfrac12,\tfrac12)$ by symmetry.
+
+F.5 Output Counts
+
+$V^{\prime} = 8+12+6 = 26$; $F^{\prime} = 24$ quads; $E^{\prime} = 24+24 = 48$. Euler characteristic: $26-48+24 = 2$. Genus $g=0$, preserved.
+
+Each new face has the schematic form $q_i(f) = (p_{v_i},p_{e_{i,i+1}},p_f,p_{e_{i-1,i}})$. In the reference indexing (originals $[0,8)$, edges $[8,20)$, faces $[20,26)$), the first quad of $f_0$ is encoded as $[0,\kappa(0,3),20,\kappa(0,1)]$.
+
+---
+
+Appendix G — Growth, Overflow, and Memory Analysis
+
+G.1 Closed-Form Cardinalities
+
+Let $\mathcal{M}$ be an all-quad closed 2-manifold with $\chi=2-2g$, $v_0=\lvert V \rvert$, $e_0=\lvert E \rvert=2\lvert F \rvert$, $f_0=\lvert F \rvert$. One step gives
+v_1=v_0+e_0+f_0,\qquad e_1=2e_0+4f_0,\qquad f_1=4f_0.
+
+For general $L$, from $f_L=4f_{L-1}$ and $e_L=2e_{L-1}+f_L$ (since $f_L=4f_{L-1}$):
+f_L=4^L f_0,\qquad e_L=2^L e_0+(2^{2L+1}-2^{L+1})f_0,\qquad v_L=v_0+\sum_{j=0}^{L-1}(e_j+f_j).
+
+
+The vertex sum evaluates to
+v_L=v_0+(2^L-1)e_0+(4^L-2^{L+1}+1)f_0.
+
+Verification at $L=1$. $v_1=8+1\cdot12+1\cdot6=26$, $e_1=2\cdot12+4\cdot6=48$, $f_1=24$, $\chi=2$. ✓
+
+Verification at $L=2$. $v_2=8+3\cdot12+9\cdot6=8+36+54=98$, $e_2=4\cdot12+24\cdot6=48+144=192$, $f_2=96$, $\chi=98-192+96=2$. ✓
+
+G.2 Peak Memory
+
+Working memory per level is $O(v_L+e_L+f_L)$, dominated by $4^L f_0$. Peak memory is $\Theta(4^L f_0)$ scalars. The implementation stages face points ($f_{L-1}$), edge points ($e_{L-1}$), and vertex points ($v_{L-1}$) before assembling $v_L$; peak is bounded by three times the next-level face vector.
+
+G.3 Level Cap
+
+Under (I₅) with $\mu=2^{32}-1$ and $f_0\geq 1$, the largest $L$ satisfying $4^L f_0\leq\mu$ is
+L_{\max}=\lfloor \log_4(\mu/f_0)\rfloor = \lfloor \tfrac12\log_2(\mu/f_0)\rfloor.
+
+
+For $\mu\approx 4\cdot 10^9$ and $f_0=10^3$, $L_{\max}\approx 11$. The implementation caps at $L=8$ conservatively; Proposition B.8 gives the exact overflow check.
+
+---
+
+Appendix H — Boolean Contract Cases
+
+The contract (B₁)–(B₄) of §6.1 is analysed case by case. The empty mesh is a legitimate output exactly when its antecedent in (B₃) holds.
+
+Union, disjoint inputs. $\mathcal{C}$ is the disjoint union of $\mathcal{A}$ and $\mathcal{B}$; $\chi(\mathcal{C})=\chi(\mathcal{A})+\chi(\mathcal{B})$; $\mathrm{vol}(\mathcal{C})=\mathrm{vol}(\mathcal{A})+\mathrm{vol}(\mathcal{B})$. (B₁)–(B₄) hold.
+
+Union, nested $\mathcal{A}\subseteq\mathcal{B}$. $\mathcal{C}=\mathcal{B}$; $\mathrm{vol}(\mathcal{C})=\mathrm{vol}(\mathcal{B})\in[\mathrm{vol}(\mathcal{B}),\mathrm{vol}(\mathcal{A})+\mathrm{vol}(\mathcal{B})]$. (B₄) holds.
+
+Intersection, disjoint. $\mathcal{C}=\varnothing$; (B₃) antecedent holds ($\mathrm{vol}(\mathcal{A}\cap\mathcal{B})=0$); (B₄) holds with $0\leq 0\leq \min(\mathrm{vol}\mathcal{A},\mathrm{vol}\mathcal{B})$.
+
+Intersection, overlapping. $\mathcal{C}$ is a closed 2-manifold (under transverse intersection); (B₁)–(B₂) hold with the appropriate genus; (B₄) holds with $0\leq\mathrm{vol}(\mathcal{C})\leq\min(\mathrm{vol}\mathcal{A},\mathrm{vol}\mathcal{B})$.
+
+Difference, $\mathcal{A}\cap\mathcal{B}=\varnothing$. $\mathcal{C}=\mathcal{A}$; $\mathrm{vol}(\mathcal{C})=\mathrm{vol}(\mathcal{A})\in[0,\mathrm{vol}(\mathcal{A})]$. (B₄) holds.
+
+Difference, $\mathcal{A}\subseteq\mathcal{B}$. $\mathcal{C}=\varnothing$; (B₃) antecedent holds ($\mathrm{vol}(\mathcal{A}\setminus\mathcal{B})=0$); (B₄) holds with $0\leq 0\leq\mathrm{vol}(\mathcal{A})$.
+
+Difference, partial overlap. $\mathcal{C}=\mathcal{A}\setminus(\mathcal{A}\cap\mathcal{B})$ is a closed 2-manifold under transverse intersection; $\mathrm{vol}(\mathcal{C})=\mathrm{vol}(\mathcal{A})-\mathrm{vol}(\mathcal{A}\cap\mathcal{B})\in(0,\mathrm{vol}(\mathcal{A}))$. (B₄) holds.
+
+Non-transverse intersection. Tangential intersection may produce a non-manifold; (B₁) is then violated by any output, and the operator returns $\mathsf{Err}(\mathsf{BooleanFailed})$, the correct fail-safe. The host may perturb inputs and retry; the kernel does not attempt heuristic repair.
+
+The volume bounds of (B₄) are necessary but not sufficient: they are checkable in constant time from the output alone and do not uniquely determine the volume. The gap between the exact volume of $\mathcal{A}\circ\mathcal{B}$ and the volume of the output mesh is a property of the underlying boolean algorithm, verified by differential testing, not by the contract. Manifold, a library dedicated to guaranteed-manifold mesh booleans, reports that guaranteed manifold output without edge-case caveats is its primary design goal. Blender’s exact boolean solver treats faces as mathematical planes rather than approximations, which is the design stance the contract accommodates when the wrapper delegates to an external exact kernel.
+
+---
+
+Appendix I — Build and Linking Contract
+
+I.1 Panic Mode
+
+The kernel must be compiled with panic = "unwind" in the active profile:
+
+```toml
+[profile.dev]
+panic = "unwind"
+[profile.release]
+panic = "unwind"
+```
+
+catch_unwind catches only unwinding panics, not aborts. The build-config probe reports the mode at load time; the host must refuse to proceed if the probe returns $1$.
+
+I.2 Target Triple and ABI Stability
+
+The kernel and host must be compiled for the same target triple. Buffer layouts depend on usize width (Appendix D). The structs BrgkVertexArray, BrgkFaceArray, and the Face layout are part of the ABI; any change requires a new symbol name and a new version probe. The kernel exports brgk_abi_version() -> u32; the host checks it at load time.
+
+I.3 Linkage
+
+The kernel produces a static library libbrgk.a linked into the host as a static dependency. Dynamic linkage is discouraged because it relocates the panic boundary across a shared-object boundary and complicates the timing of the build-config probe.
+
+I.4 Thread Safety
+
+The kernel is stateless: no static mut, no thread-local state. Every entry point is safe to call from any thread concurrently. The parallel runtime pool is spawned per entry-point call and joined before return; the host does not observe its existence.
+
+Appendix J — Diagrammatic Reference
+
+The figures in this appendix summarise, in visual form, the load-bearing structures of §3–§7 and Appendices A–I. Each figure is captioned with the theorem, definition, or clause it illustrates; they are intended as aids to reading, not as independent proofs.
+
+---
+
+Figure J.1 — Architectural stratification
+
+The boundary between the unsafe interop surface and the safe kernel is a single file (ffi.rs); everything above the boundary is C++; everything below is safe Rust (§5, Theorem 5.2).
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│  HOST RUNTIME      (unsafe interop surface)                  │
+│  modifier stack · depsgraph · RNA · C++ object model         │
+└─────────────────────────────┬────────────────────────────────┘
+                              │  C ABI, symbols brgk_*()
+                              │  BrgkVertexArray, BrgkFaceArray
+┌─────────────────────────────▼────────────────────────────────┐
+│  FFI LAYER   (the unique unsafe region, §5)                  │
+│    catch_unwind ∘ AssertUnwindSafe                           │
+│    slice::from_raw_parts   ──▶   owned Vec                   │
+│    Vec::into_raw_parts     ──▶   BrgkBuffer                  │
+└─────────────────────────────┬────────────────────────────────┘
+                              │  owned values only
+┌─────────────────────────────▼────────────────────────────────┐
+│  KERNEL   (safe code, §3–§4)                                 │
+│    ValidatedMesh ⊂ { (V,F) : valid ∧ closed 2-manifold }     │
+│    subdivide_once : ValidatedMesh → Result<ValidatedMesh>    │
+│    boolean        : ValidatedMesh² × {∪,∖,∩} → Result<...>   │
+└──────────────────────────────────────────────────────────────┘
+```
+
+---
+
+Figure J.2 — Buffer ownership transfer (Theorem 5.1)
+
+Ownership is transferred as a single #[repr(C)] triple so that the caller cannot mismatch len and cap. A void-pointer free is excluded by construction.
+
+```
+   RUST SIDE                              C++ SIDE
+   ─────────                              ────────
+   let mut v: Vec<T>
+       │
+       │  v.as_mut_ptr()
+       │  v.len()
+       │  v.capacity()
+       ▼
+   BrgkVertexArray{ ptr, len, cap }
+       │  std::mem::forget(v)
+       │  ── ownership transfers ─────────▶   stored whole
+       │                                      (never decomposed)
+       │                                           │
+       │   ◀──  brgk_free_vertex_array(buf) ───────┘
+       ▼
+   Vec::from_raw_parts(ptr, len, cap)
+       │
+       ▼
+   drop(Vec<T>)   ⟹  allocator frees exactly once
+```
+
+Rule enforced. from_raw_parts is only called with a triple that originates from into_raw_parts; the triple is transmitted as one struct, so the two fields cannot drift. Under caller discipline (§5, Rule O₁), every allocation is deallocated exactly once.
+
+---
+
+Figure J.3 — Combinatorial vertex set (Definition B.1, Proposition B.1)
+
+The three labelled families are disjoint by construction; geometric coincidence does not affect the theorem.
+
+```
+                         V′_comb  =  V ⊔ E ⊔ F
+       ┌──────────────────┬──────────────────┬──────────────────┐
+       ▼                  ▼                  ▼                  │
+   [V×{orig}]         [E×{edge}]         [F×{face}]            │
+       │                  │                  │                  │
+       │ V                │ E                │ F       cardinality
+       ▼                  ▼                  ▼                  │
+   |V| + |E| + |F|  (by Proposition B.1)                       │
+       │                  │                  │                  │
+       ▼ φ                ▼ φ                ▼ φ                 │
+      p_v               p_e                p_f                  │
+       └──────────────────┴──────────────────┘                  │
+                          │                                     │
+              φ need not be injective (Remark B.1) ─────────────┘
+              φ may collapse distinct labels to identical vectors
+```
+
+---
+
+Figure J.4 — One Catmull–Clark step on a quad (Definition 2.5)
+
+A quad face $f=(v_0,v_1,v_2,v_3)$ is refined into four quads around $p_f$; each edge point $p_{e_{ij}}$ lies on the segment $\overline{v_i v_j}$ of the refined geometry, not on the original edge.
+
+```
+      input face                          refined quads
+      ──────────                          ─────────────
+      v0 ───── v1                       p_v0 ── p_e01 ── p_v1
+       │        │                          │ ╲    │   ╱ │
+       │        │                          │   ╲  │ ╱   │
+       │        │                          │     ╲│╱     │
+       │        │                       p_e30 ─── p_f ─── p_e12
+       │        │                          │     ╱│╲     │
+       │        │                          │   ╱  │ ╲   │
+       │        │                          │ ╱    │   ╲ │
+      v3 ───── v2                       p_v3 ── p_e23 ── p_v2
+
+      face points:    p_f  = ¼ (v0 + v1 + v2 + v3)
+      edge points:    p_eij = ¼ (v_i + v_j + p_f + p_f′)
+      vertex points:  p_vi  = (Q + 2R + (n−3)v_i) / n
+      quads:
+          q0 = (p_v0, p_e01, p_f, p_e30)
+          q1 = (p_v1, p_e12, p_f, p_e01)
+          q2 = (p_v2, p_e23, p_f, p_e12)
+          q3 = (p_v3, p_e30, p_f, p_e23)
+```
+
+---
+
+Figure J.5 — Link homeomorphism at an updated vertex (Theorem 4.5, Case C)
+
+For an original vertex $v$ of valence $n$, the link in $\mathcal{S}(\mathcal{M})$ is the cycle $C_n$ on the $n$ edge points; the argument is the standard 2-manifold link characterization.
+
+```
+      link at p_v   (illustrated for n = 4; general n is the n-cycle)
+
+                   p_e1 ──f1── p_e2
+                     │           │
+                    f4          f2
+                     │           │
+                   p_e4 ──f3── p_e3
+
+      Λ(p_v)  ≅  C_n  ≅  S¹       ⟹  p_v is a manifold vertex
+
+      (analogous link arguments at p_e and p_f are Case B and Case A
+       of Theorem 4.5, respectively)
+```
+
+---
+
+Figure J.6 — Canonical edge key and edge table (Lemma 2.2, §2.5)
+
+The canonical key $\kappa(a,b)=(\min(a,b),\max(a,b))$ makes the lookup order-independent, so the two directed visits of an undirected edge coalesce into a single table entry.
+
+```
+    directed visits in faces                       canonical key κ
+    ────────────────────────────────────────────────────────────────
+    (v0, v1)   in face f0                       ┐
+    (v1, v0)   in face f2                       ┴──▶ (min, max)
+                                                       │
+                                                       ▼
+                                                EdgeTable:
+                                                   κ  ↦  id
+                                                   id ↦  [f_left, f_right]
+                                                   id ↦  count
+
+    count ≠ 2 after scanning  ⟹  Err(NonClosedMesh)
+```
+
+---
+
+Figure J.7 — Control flow of brgk_mesh_subdivide (§5.2, Appendix C.3)
+
+The entry point is wrapped in catch_unwind; the inner flow returns a code via map_mesh_error, and the outer match translates a caught panic into code $9$.
+
+```
+        ┌─────────── entry: brgk_mesh_subdivide ───────────┐
+        │                                                  │
+        │  catch_unwind(AssertUnwindSafe(body))            │
+        │       │                                          │
+        │       ▼                                          │
+        │   null guard  ──── fail ───▶  −1 or −2           │
+        │       │                                          │
+        │       ▼                                          │
+        │   from_raw_parts → ValidatedMesh::new            │
+        │       │                                          │
+        │       ├── Err ────▶ map_mesh_error ∈ {1,2,3,4,5} │
+        │       ▼                                          │
+        │   subdivide_once / subdivide(L)                  │
+        │       │                                          │
+        │       ├── Err ────▶ map_mesh_error ∈ {5,6,7}     │
+        │       ▼                                          │
+        │   into_raw_parts → BrgkVertexArray, BrgkFaceArray│
+        │       │                                          │
+        │       ▼                                          │
+        │   return 0                                       │
+        └──────────────────────────────────────────────────┘
+                              │
+                              ▼
+        ┌──────────────────────────────────────────────────┐
+        │  outer match:                                    │
+        │    Ok(code)  ⟹  return code                      │
+        │    Err(_)    ⟹  return map_mesh_error(PanicCaught)│
+        │                = 9                               │
+        └──────────────────────────────────────────────────┘
+```
+
+---
+
+Figure J.8 — Panic containment boundary (Theorem 5.2)
+
+The single line marked ═ is the boundary that an unwinding panic cannot cross when panic = "unwind" is in force. Under panic = "abort", the process dies at the boundary rather than crossing it — still sound, but the error code is not delivered.
+
+```
+       ┌─────────────── C++ frame stack ───────────────┐
+       │   caller                                       │
+       └──────────────────────┬─────────────────────────┘
+                              │  call
+       ┌──────────────────────▼─────────────────────────┐
+       │   extern "C" fn brgk_*                         │
+       │   ┌──────────────────────────────────────────┐ │
+       │   │   catch_unwind(AssertUnwindSafe(body))   │ │
+       │   │   ┌──────────────────────────────────┐   │ │
+       │   │   │   body: may panic                │   │ │
+       │   │   └──────────────────────────────────┘   │ │
+       │   │   landing pad:  unwind → Err(panic)      │ │
+       │   └──────────────────────────────────────────┘ │
+       ═══════════════════════════════════════════════════
+       ║   no unwind crosses this line (§5, Rule O₂)    ║
+       ═══════════════════════════════════════════════════
+       │                                                │
+       │   i32 return  (never unwinds)                  │
+       └────────────────────────────────────────────────┘
+```
+
+---
+
+Figure J.9 — Memory layout of buffer structs (Appendix D.1)
+
+```
+  64-bit target:
+
+  offset  0              8              16             24
+          ┌──────────────┬──────────────┬──────────────┐
+          │   ptr (8)    │   len (8)    │   cap (8)    │
+          └──────────────┴──────────────┴──────────────┘
+             sizeof = 24, alignof = 8
+
+  32-bit target:
+
+  offset  0         4          8         12
+          ┌─────────┬──────────┬──────────┐
+          │ ptr (4) │ len (4)  │ cap (4)  │
+          └─────────┴──────────┴──────────┘
+             sizeof = 12, alignof = 4
+
+  Field type pattern:  (*mut T, usize, usize)
+  The host MUST use `size_t` for `len` and `cap`
+  and MUST declare `ptr` as `T *`.
+```
+
+---
+
+Figure J.10 — Cardinality growth under iteration (Corollary 4.8)
+
+For a cube ($v_0=8$, $e_0=12$, $f_0=6$), the closed forms
+f_L = 4^L f_0,\quad e_L = 2^L e_0 + (2^{2L+1}-2^{L+1}) f_0,\quad v_L = v_0 + (2^L-1)e_0 + (4^L-2^{L+1}+1) f_0
+
+
+give:
+
+```
+    L :     |V^L|     |E^L|     |F^L|      χ = |V|−|E|+|F|
+    ──────────────────────────────────────────────────────
+    0 :        8        12         6        2
+    1 :       26        48        24        2
+    2 :       98       192        96        2
+    3 :      386       768       384        2
+    4 :     1538      3072      1536        2
+    ⋮          ⋮         ⋮         ⋮        ⋮
+    L :    2+4^L·6   2·4^L·6   4^L·6       2
+
+    Remark:  for this family  |V^L| = 2 + |F^L|  and  |E^L| = 2|F^L|,
+             so  χ = (2+F) − 2F + F = 2  for every L ≥ 0.
+```
+
+---
+
+Figure J.11 — Boolean contract decision tree (Appendix H)
+
+The order of checks matters: the empty-output case is decided first by the antecedent of (B₃), because an empty output cannot satisfy the closed-manifold conditions of (B₁)–(B₂).
+
+```
+    inputs (A, B, ∘)   with  ∘ ∈ {∪, ∖, ∩}
+
+    ┌──────────────────────────────┐
+    │  transverse intersection ?   │ ── no ──▶  Err(BooleanFailed)
+    └──────────────┬───────────────┘              (fail-safe, H.8)
+                   │ yes
+                   ▼
+    ┌──────────────────────────────┐
+    │  execute  A ∘ B               │
+    └──────────────┬───────────────┘
+                   │
+                   ▼
+    ┌──────────────────────────────┐
+    │  output empty ?              │ ── yes ─┐
+    └──────────────┬───────────────┘         │
+                   │ no                      ▼
+                   │                ┌──────────────────────────┐
+                   │                │ (B₃) antecedent holds ?  │
+                   │                └──────┬────────────┬──────┘
+                   │                    yes│            │no
+                   │                       ▼            ▼
+                   │                    Ok(∅)      Err(BooleanFailed)
+                   ▼
+    ┌──────────────────────────────┐
+    │  (B₁) closed 2-manifold ?    │ ── no ──▶  Err(BooleanFailed)
+    └──────────────┬───────────────┘
+                   │ yes
+                   ▼
+    ┌──────────────────────────────┐
+    │  (B₂) χ = 2 − 2g ?           │ ── no ──▶  Err(BooleanFailed)
+    └──────────────┬───────────────┘
+                   │ yes
+                   ▼
+    ┌──────────────────────────────┐
+    │  (B₄) volume bounds ?        │ ── no ──▶  Err(BooleanFailed)
+    └──────────────┬───────────────┘
+                   │ yes
+                   ▼
+                Ok(C)
+```
+
+---
+
+Figure J.12 — Pipeline of subdivide_once (Appendix C.2)
+
+The six stages are linear in the input; stages 1, 4, 5 are embarrassingly parallel. The overflow check (stage 3) is performed before any allocation whose size depends on the refined cardinalities.
+
+```
+    ValidatedMesh
+         │
+         ├──▶  [1]  parallel:  fpts[i] = centroid(f_i)
+         │
+         ├──▶  [2]  build_edge_table
+         │            └─ count(e) ≠ 2  ⟹  Err(NonClosedMesh)
+         │
+         ├──▶  [3]  nv + ne + nf ≤ 2³²−1 ?
+         │            └─ overflow     ⟹  Err(VertexCountOverflow)
+         │
+         ├──▶  [4]  parallel:  epts[e] = ¼(v_a + v_b + p_f1 + p_f2)
+         │
+         ├──▶  [5]  parallel:  vpts[v] = (Q + 2R + (n−3)v) / n
+         │
+         └──▶  [6]  assemble new_verts, new_faces_raw
+                      └─ ValidatedMesh::new( ... )
+         │
+         ▼
+    Result<ValidatedMesh, MeshError>
+```
+
+---
+
+Figure J.13 — Module dependency and unsafe boundary (Appendix C)
+
+The kernel is safe Rust by construction; unsafe appears only in ffi.rs. All other modules are downstream of the safe boundary.
+
+```
+                            ffi.rs
+                           ╱      ╲
+                          ▼        ▼
+                    subdiv.rs    boolean.rs
+                          ╲        ╱
+                           ▼      ▼
+                             mesh.rs
+                                │
+                                ▼
+                    (rayon, std::collections::HashMap)
+
+    ═══════════════════════════════════════════════════════════
+      unsafe region:     ffi.rs             (§5)
+      safe region:       mesh.rs, subdiv.rs, boolean.rs
+    ═══════════════════════════════════════════════════════════
+```
+
+---
+
+Figure J.14 — Vertex rule coefficients as a function of valence (Definition 2.5c)
+
+The interior vertex rule
+p_v = \frac{Q + 2R + (n-3)\,v}{n}
+
+
+specialises as follows; the resulting limit surface is a cubic B-spline, $C^2$ at regular vertices and $C^1$ at extraordinary vertices (valence $n \neq 4$).
+
+```
+    valence n = 3 :    p_v = ( Q + 2R )        / 3
+    valence n = 4 :    p_v = ( Q + 2R +   v )  / 4
+    valence n = 6 :    p_v = ( Q + 2R + 3 v )  / 6
+
+    coefficients as a table:
+
+       n      c_Q      c_R      c_v       sum
+      ─────────────────────────────────────────
+       3      1/3      2/3       0         1
+       4      1/4      1/2      1/4        1
+       5      1/5      2/5      2/5        1
+       6      1/6      1/3      1/2        1
+
+    affine invariance:  c_Q + c_R + c_v = 1   for every n
+```
+
+---
+
+Figure J.15 — Three coordinate systems in one diagram (Remarks B.1, C.1)
+
+The kernel maintains three views of $V^{\prime}$. Theorems 4.2–4.5 speak about the combinatorial view; the geometric view is what a renderer sees; the data view is the array layout inside new_verts.
+
+```
+    combinatorial              geometric                 data (Vec)
+    ─────────────              ─────────                 ──────────
+      [V×{orig}]       φ       p_v      encoded at     new_verts[ v ]
+      v ∈ [0, nv)                                 ⟶    index = v
+
+      [E×{edge}]       φ       p_e      encoded at     new_verts[ nv + id(e) ]
+      e ∈ E                                        ⟶    index = nv + id
+
+      [F×{face}]       φ       p_f      encoded at     new_verts[ nv + ne + fi ]
+      f ∈ F                                        ⟶    index = nv + ne + fi
+
+    ┌────────────────────────────────────────────────────────────┐
+    │  φ is injective only when no two labels collapse to the    │
+    │  same coordinate vector (Remark B.1).  Theorem 4.2 counts  │
+    │  the combinatorial side; the data layout stores the same   │
+    │  three families at three disjoint index ranges.            │
+    └────────────────────────────────────────────────────────────┘
+```
+
+---
+
+Cross-reference index for this appendix.
+
+Figure Illustrates Referenced in
+J.1 Layered architecture §4, §5, Appendix C
+J.2 Buffer ownership §5 (Theorem 5.1), Appendix D
+J.3 Disjointness of labelled families Definition B.1, Proposition B.1
+J.4 One refinement step on a quad Definition 2.5, Appendix F
+J.5 Link homeomorphism at $p_v$ Theorem 4.5 (Case C)
+J.6 Canonical edge key Lemma 2.2, §2.5
+J.7 Control flow of brgk_mesh_subdivide §5.2, Appendix C.3
+J.8 Panic containment boundary Theorem 5.2, Appendix C.3
+J.9 Buffer struct layout Appendix D.1
+J.10 Cardinality growth Corollary 4.8, Appendix G.1
+J.11 Boolean contract decision tree Appendix H
+J.12 Refinement pipeline Appendix C.2
+J.13 Module dependencies and unsafe region Appendix C
+J.14 Vertex rule coefficients Definition 2.5c
+J.15 Three coordinate systems Remarks B.1, C.1
