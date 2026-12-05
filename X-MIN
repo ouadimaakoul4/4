@@ -1,0 +1,872 @@
+X-MIN v1.0: Contact-Plan-Aware Selective Retention with Custody-Coupled Storage and Demand-Oracle Competitive Analysis for Authenticated Social Publications Across Planetary Partitions
+
+Authors: Ouadi Maakoul and SI TEAM
+Date: December 5, 2026
+Status: Theoretical consolidation. Single-hypothesis scope. No performance superiority is established; H1 remains the hypothesis under test. All formulations are stated with their assumptions; deferred items are explicitly labelled as not evaluated.
+
+---
+
+Abstract
+
+This version consolidates the corrections of v0.4 and incorporates the theoretical restructuring required to make H1 a meaningful falsification test. Three structural changes are load-bearing. First, the header/payload split is replaced by a unified custody-coupled storage model in which authenticated headers compete with payloads for the same per-node budget; the pre-provisioned header reserve of v0.4 is removed because it suppressed the most consequential trade-off in a custody-bearing delay-tolerant network. Second, the time-expanded retention problem is reformulated as a rolling-horizon program with terminal storage valuations, and the offline benchmark is defined against the demand oracle rather than against the heuristic value density; the LP relaxation is retained only as a lower bound on the demand-oracle optimum, not as a competitive-ratio denominator. Third, the contact plan is treated as a nominal schedule subject to execution uncertainty, and the offline optimum is computed on the realized plan while the online policy observes only the nominal plan. The reconciliation protocol is specified as a one-RTT partial-exchange protocol with a two-window completion guarantee, and the completion-time distribution replaces the binary "full reconciliation" indicator. The Nostr baseline is augmented with a contact-plan-aware oracle variant so that the comparison isolates the retention contract rather than the mere availability of a schedule. Sensitivity analysis is organised around the regime boundary $\kappa / \bar{T}_{\text{contact}}$, which determines whether the contact plan is binding. The novelty claim is narrowed to the retention contract and the reconciliation protocol; the time-expanded optimization machinery is acknowledged as adapted from the DTN flow-scheduling literature. A negative outcome on H1 remains a valid and pre-registered result.
+
+---
+
+1. Introduction
+
+1.1 The Gap, Restated
+
+Terrestrial replication control for authenticated social publications assumes stochastic relay availability and optimises for expected retrieval under unpredictable uptime. Interplanetary replication can instead exploit a nominal contact plan whose geometry is known in advance. This observation is not novel; contact-plan-aware scheduling of bulk data in delay-tolerant networks has been studied for well over a decade, and the time-expanded graph formulation of storage and transmission is standard. The contribution of X-MIN is narrower and must be stated as such: a retention contract that couples custody deadlines, class-specific retention horizons, and authenticated header contiguity into a single scheduling problem, together with a reconciliation protocol that enforces header-set equality under that contract.
+
+The defensible question is therefore not whether contact-plan awareness helps in general—it does, and the literature has established this—but whether a custody-coupled retention contract, evaluated against a demand oracle under execution uncertainty, yields lower eviction regret and higher partition-local hit ratio than contact-plan-unaware replication at equal total storage and bounded reconciliation cost. That is H1.
+
+1.2 Single Hypothesis
+
+H1 (primary, evaluated). Given a nominal contact plan subject to execution uncertainty, a finite per-node storage budget that couples headers and payloads under custody, and authenticated publications with a header/payload split, a contact-plan-aware retention contract achieves lower eviction regret against a demand oracle and higher partition-local hit ratio than (a) plain BPv7 store-and-forward, (b) SSB-style gossip, (c) multi-relay Nostr with replication control, and (d) a contact-plan-aware Nostr oracle, at reconciliation cost at most $\alpha$ times the payload bandwidth saved, with $\alpha = 0.2$ pre-registered.
+
+Null outcome (pre-registered). H1 is rejected if any of the following holds at equal total storage and equal total header-and-payload budget:
+
+1. $\mathrm{Regret}_{\mathrm{ONLINE}}(T) \ge \mathrm{Regret}_{B1}(T)$ across all calibration points;
+2. $\mathrm{HR}_v(T) \le \mathrm{HR}_{v,B1}(T)$ across all calibration points;
+3. $\mathrm{RecCost} > \alpha$ with $\alpha = 0.2$, where $\mathrm{RecCost}$ is defined in §5.4 and payload bandwidth saved is measured against full replication over the same realized contact plan.
+
+No performance superiority is claimed in this document. H1 is the hypothesis under test; the remainder of the text specifies the experiment that would falsify it.
+
+1.3 Contributions and Non-Contributions
+
+The contributions claimed are: (i) the custody-coupled storage formulation of §3.4, which removes the artificial separation between header reserve and payload budget; (ii) the demand-oracle competitive analysis of §4.5, which measures the online policy against observed demand rather than against its own heuristic; (iii) the one-RTT partial reconciliation protocol of §5.3 with a two-window completion guarantee; and (iv) the regime-boundary sensitivity analysis of §6.2, which identifies the parameter region in which contact-plan awareness is binding.
+
+The non-contributions are stated explicitly: the time-expanded flow formulation is adapted, not invented; the asymptotic competitive ratio of the greedy eviction rule is not proved and is not claimed; fork detection, revocation, consistency, and confidentiality are deferred with corrected formulations and are not evaluated.
+
+---
+
+2. System Model
+
+2.1 Nominal and Realized Contact Plans
+
+The nominal contact plan is a time-varying graph
+
+\mathcal{G} = (V, E, \mathcal{T}, \rho, \tau, \beta, p)
+
+with $V = \{v_E, v_M, v_R\}$ (Earth, Moon, Mars), where the Moon leg is a LunaNet store-and-forward service and is not the stress case. The Earth–Mars edge is the constrained edge. We distinguish the nominal plan $\mathcal{G}$ from the realized plan $\mathcal{G}^{\omega}$ under execution outcome $\omega$. A contact window $e = (u, v, [t_a, t_b])$ has nominal integrated capacity
+
+C_e = \int_{t_a}^{t_b} \beta_e(t) \, dt,
+
+and realized capacity $C_e^{\omega} = \eta_e^{\omega} C_e$, where $\eta_e^{\omega} \in (0, 1]$ is the execution reliability of window $e$ under outcome $\omega$. The online policy observes $\mathcal{G}$ only; the offline benchmark observes $\mathcal{G}^{\omega}$ in hindsight. This asymmetry is the operational content of "contact-plan awareness under uncertainty" and is the object of the $\eta$-sweep of §6.3.
+
+2.2 Event-Based Time Expansion
+
+The optimization uses a time-expanded graph $\mathcal{G}_\Delta$ with slots at event boundaries:
+
+\mathcal{T}_\Delta = \{t_k\} = \{\text{contact-window edges}\} \cup \{t_{\mathrm{req}}(m)\} \cup \{t_{\mathrm{pub}}(m)\}.
+
+For each node $v$ and slot $t_k$ a copy $v^k$ exists. A storage arc $v^k \to v^{k+1}$ has capacity $B_v$ (bytes, shared across headers and payloads; see §3.4). A contact arc $u^k \to v^{k'}$ exists if the nominal plan permits transmission from $u$ at $t_k$ to $v$ at $t_{k'}$, with capacity $C_e$ and realized capacity $C_e^{\omega}$ as above. Event-based expansion reduces the slot count from the order of $10^6$ (per-minute over a synodic period) to the order of contact-window boundaries plus request and publication events, which is tractable for exact solution on reduced benchmarks and for rolling-horizon solution on full workloads.
+
+2.3 Publication Record with Batch Signing
+
+A publication is $m = (H(m), p(m))$ with header
+
+H(m) = \big(\mathrm{ID}, S, D, \mathrm{seq}, \mathrm{prev}, \mathrm{digest}(p(m))\big)
+
+and batch signature $\sigma_b = \mathrm{Sign}_S(r_b)$ over a Merkle root $r_b$ of $B_{\mathrm{batch}}$ header hashes. The amortized per-header size with $B_{\mathrm{batch}} = 64$ and Ed25519 is
+
+|H(m)| \approx 16 + 16 + 8 + 8 + 16 + 16 + 64/64 = 81\ \mathrm{B}.
+
+Fork proofs remain available as two headers at the same $\mathrm{seq}$ with distinct hashes, each accompanied by its Merkle path and batch root. We do not claim that batch signing is free; we claim only that it reduces the per-header overhead enough that the custody-coupled storage formulation of §3.4 remains feasible across the storage sweeps of §6.4. Checkpoint pruning below a signed checkpoint agreed between partitions bounds the steady-state header volume; the trade-off is weaker fork proofs for pruned ranges, stated in §7.
+
+2.4 Causal Metadata and Contiguity
+
+The causal metadata is $T(m) = (\mathrm{seq}_S(m), \mathrm{prev}(m))$, with $\mathrm{seq}_S(m) \in \mathbb{N}$ monotonic per sender and $\mathrm{prev}(m)$ the hash of the sender's immediately preceding header, or $\bot$ at genesis. A fork exists if there are two headers $H(m_1), H(m_2)$ from the same $S$ with $\mathrm{seq}_S(m_1) = \mathrm{seq}_S(m_2)$ and $\mathrm{hash}(H(m_1)) \neq \mathrm{hash}(H(m_2))$; the $\mathrm{prev}$ field is not part of the fork condition.
+
+Each node maintains, per author $S$, a contiguous header set from genesis or from a common signed checkpoint. Upon receipt of $H(m)$ with $\mathrm{prev}(m) = h$, if $h \notin \text{retained headers}$, the node records $\mathrm{seq}_S(m) - 1$ as a missing sequence and refuses to advance the contiguous tip. The tip vector carries the missing-sequence field
+
+\mathrm{Tip}_v(S) = \big(\mathrm{seq}_S^{\max}(v),\ h(m_S^{\max}(v)),\ \mathrm{lowest\_missing}_S(v)\big),
+
+where $\mathrm{lowest\_missing}_S(v)$ is the smallest sequence below $\mathrm{seq}_S^{\max}(v)$ that $v$ does not hold, or $\bot$ if the set is contiguous. Under the contiguity invariant, $\mathrm{lowest\_missing}_S(v) = \bot$ at all well-behaved nodes; a non-$\bot$ value signals a gap that must be repaired before tip equality is trusted.
+
+---
+
+3. Retention Contract and Custody-Coupled Storage
+
+3.1 The Contract
+
+The retention contract is $\mathcal{R} = \langle \mathcal{C}, \pi, \kappa, \alpha_{\mathrm{evict}} \rangle$ with $\mathcal{C}$ the publication classes, $\pi : \mathcal{C} \to \mathbb{N}$ priority rank, $\kappa : \mathcal{C} \to \mathbb{R}_{>0} \cup \{\infty\}$ retention horizon, and $\alpha_{\mathrm{evict}}$ the eviction rule. Classes with $\kappa = \infty$ are archival; their payloads are excluded from the eviction problem and pre-committed at ingestion. Custody is a per-class lower bound $\mathrm{custody}(c)$ on retention after arrival.
+
+3.2 Unified Storage Budget (Correction to v0.4)
+
+v0.4 separated a pre-provisioned header budget $B_v^{\mathrm{header}}$ from a payload budget $B_v^{\mathrm{payload}}$, subtracted the header budget first, and optimised over the remainder. This is not faithful to custody-bearing DTN operation. In a custody-bearing DTN, a node that has accepted custody of a bundle may not delete it; storage depletion is handled by releasing custody or by discarding non-custodial traffic, not by an exogenous budget that is allocated before the retention decision. The header is part of the retained record: it is what proves the payload's position in the author's log, and it is what the reconciliation protocol depends on.
+
+We therefore replace the two budgets with a single per-node budget
+
+B_v = \sum_{m \in \mathcal{Q}_v} \big(|H(m)| + |p(m)|\big) \cdot \mathbb{1}[\text{retained at } v],
+
+where $\mathcal{Q}_v$ is the set of records for which $v$ has accepted custody or chosen to retain. The storage constraint in the optimisation is
+
+\sum_{m \in \mathcal{M}} \big(|H(m)| + |p(m)|\big) \, y_{v,m}^k \le B_v \quad \forall v, k,
+
+with $y_{v,m}^k \in \{0,1\}$ indicating retention of the full record $m$ (header and payload together) at $v^k$. Separating header from payload retention is permitted only for archival classes, whose headers may be retained under checkpoint attestation while their payloads are held elsewhere; this is an explicit exception, not the default.
+
+The trade-off that v0.4 suppressed is now explicit: under tight $B_v$, the optimizer may choose to retain a header without its payload (to preserve contiguity and fork-proof capability) at the cost of payload space, or to evict a low-value payload together with its header and accept a gap that the reconciliation protocol must later repair. This is the correct trade-off for a custody-bearing system, and it is the one H1 must be evaluated against.
+
+3.3 Value Density and Demand
+
+The heuristic value density used by the online eviction rule is
+
+w(m, k) = \frac{\pi(\mathrm{class}(m))}{\big(1 + \mathrm{age}(m,k)/\kappa(\mathrm{class}(m))\big)} \cdot \frac{1}{|p(m)|},
+
+with $\mathrm{age}(m,k) = t_k - t_{\mathrm{pub}}(m)$, for $\kappa < \infty$. This is a heuristic and is not used as the offline benchmark; §4.5 makes the separation explicit.
+
+Demand is observed, not modelled. For each publication $m$ and each node $v$, the demand indicator $d_{v,m} \in \{0,1\}$ records whether $m$ was requested at $v$ during the evaluation window. The demand oracle knows $d_{v,m}$ in hindsight; the online policy does not.
+
+3.4 Eviction Rule
+
+When $\sum_{m} (|H(m)| + |p(m)|) y_{v,m}^k > B_v$, the node evicts the retained record with the lowest $w(m,k)$, subject to the custody constraint that no record is evicted before $t_{\mathrm{arrival}}(m) + \mathrm{custody}(\mathrm{class}(m))$. If the evicted record is a header whose payload is retained elsewhere, the node records the resulting gap for the reconciliation protocol. If the evicted record is a payload whose header is retained, the header remains and the gap is closed by payload fetch; if the header is also evicted, the gap is a sequence gap and must be repaired by header exchange. Both cases are accounted in the reconciliation cost of §5.4.
+
+---
+
+4. Optimization and Competitive Analysis
+
+4.1 The Full Time-Expanded Program
+
+Let $y_{v,m}^k \in \{0,1\}$ indicate retention of record $m$ at $v^k$; $x_{u,v,m}^{k,k'} \in \{0,1\}$ indicate transmission; $e_{v,m}^k \ge 0$ indicate eviction. The full program is
+
+\max \sum_{v \in V} \sum_{k} \sum_{m \in \mathcal{M}} d_{v,m} \, y_{v,m}^k
+
+subject to the storage constraint of §3.2, link capacity
+
+\sum_m (|H(m)| + |p(m)|) \, x_{u,v,m}^{k,k'} \le C_e^{\omega} \quad \forall \text{ contact arcs } e,
+
+source availability $x_{u,v,m}^{k,k'} \le y_{u,m}^k$, the retention balance
+
+y_{v,m}^{k+1} = y_{v,m}^k + \sum_u x_{u,v,m}^{k,k'} - e_{v,m}^k,
+
+custody $e_{v,m}^k = 0$ for $t_k < t_{\mathrm{arrival}}(m) + \mathrm{custody}(\mathrm{class}(m))$, horizon $y_{v,m}^k = 0$ if $\mathrm{age}(m,k) > \kappa(\mathrm{class}(m))$, and archival pre-commitment $y_{v,m}^k = 1$ for archival classes. The objective uses the demand indicator $d_{v,m}$, so the program's optimum is the demand-oracle optimum $\mathrm{OPT}_{\mathrm{demand}}$ on the realized plan $\mathcal{G}^{\omega}$.
+
+4.2 Rolling-Horizon Reformulation (Replacing LP Relaxation)
+
+The full program is a multi-commodity flow with binary retention over a time-expanded graph and is NP-hard. v0.4 proposed exact solution on a reduced benchmark and LP relaxation on the full workload, reporting the empirical competitive ratio $\rho = \mathrm{OPT}/\mathrm{ONLINE}$ against the relaxation. This is not a competitive ratio in any meaningful sense: the relaxation can be arbitrarily optimistic, and a ratio against a fractional benchmark is a ratio against a bound, not against a realizable policy.
+
+We replace the LP relaxation with a rolling-horizon program with terminal storage valuations. For a horizon $[t_k, t_{k+H}]$ of length $H$ (in event slots), the program is solved with the objective
+
+\sum_{v} \sum_{k' = k}^{k+H} \sum_{m} d_{v,m} \, y_{v,m}^{k'} + \sum_{v} \sum_{m} \phi_v(m) \, y_{v,m}^{k+H},
+
+where $\phi_v(m)$ is a terminal valuation that summarises the continuation value of retaining $m$ at the horizon's end. The terminal valuation is set to the heuristic $w(m, k+H)$ multiplied by an estimate of the expected number of future demands over the remaining horizon; this is a modelling choice and is reported as a sensitivity parameter. The rolling-horizon program is solved to feasibility (with a primal heuristic and a Lagrangian bound) at each step, and the receding-horizon guarantee is standard: the online policy is at least as good as the rolling-horizon primal, and the rolling-horizon primal is within the terminal-valuation error of the full-window optimum.
+
+The reported $\rho$ on the full workload is therefore
+
+\rho = \frac{\mathrm{RH}_{\mathrm{primal}}}{\mathrm{ONLINE}},
+
+where $\mathrm{RH}_{\mathrm{primal}}$ is the rolling-horizon primal at the same horizon and terminal valuation as the online policy. This is a genuine competitive ratio against a realizable benchmark, not a fractional bound. The LP relaxation is retained only as a lower bound on $\mathrm{RH}_{\mathrm{primal}}$, reported as a gap with its caveat.
+
+4.3 Regime Boundary in $\kappa / \bar{T}_{\mathrm{contact}}$
+
+The contact plan is binding only when the retention horizon is comparable to the mean inter-contact time. Let
+
+\bar{T}_{\mathrm{contact}} = \frac{1}{|E|} \sum_{e \in E} (t_a(e) - t_b(e_{\mathrm{prev}}))
+
+be the mean inter-contact interval on the constrained Earth–Mars edge. The dimensionless ratio
+
+\beta_\kappa = \frac{\min_{c : \kappa_c < \infty} \kappa_c}{\bar{T}_{\mathrm{contact}}}
+
+determines the regime. When $\beta_\kappa \gg 1$, the horizon constraint is slack, the problem reduces to a standard knapsack with a storage budget, and contact-plan awareness yields no advantage over a contact-plan-unaware policy with the same budget. When $\beta_\kappa \sim 1$, the custody constraint binds, the choice of which record to retain at which contact window becomes consequential, and contact-plan awareness is expected to matter. When $\beta_\kappa \ll 1$, custody expires before the next contact and retention is infeasible for the affected classes, which is a policy infeasibility rather than a scheduling problem.
+
+The sensitivity analysis of §6.2 sweeps $\beta_\kappa$ across this range. The regime boundary is the first-order determinant of whether H1 can hold, and it is reported before any comparison to baselines.
+
+4.4 The Demand-Oracle Competitive Ratio
+
+The competitive ratio is defined against the demand oracle on the realized plan:
+
+\rho = \frac{\mathrm{OPT}_{\mathrm{demand}}(\mathcal{G}^{\omega})}{\mathrm{ONLINE}(\mathcal{G})},
+
+where the numerator uses hindsight demand and the realized plan, and the denominator is the online policy's achievement under the nominal plan. The ratio is reported per class and in aggregate. A ratio near 1 means the online policy is near-optimal against observed demand; a large ratio means the policy leaves demand value on the table. The ratio is not a bound; it is an empirical measure on the calibration instances, and no theoretical guarantee is claimed.
+
+4.5 Separation of Heuristic and Benchmark
+
+The value density $w(m,k)$ is used only as the online eviction heuristic. It does not appear in the offline benchmark. The offline benchmark is $\mathrm{OPT}_{\mathrm{demand}}$ on $\mathcal{G}^{\omega}$. The regret metric
+
+\mathrm{Regret}(T) = \frac{\mathrm{OPT}_{\mathrm{demand}}(T) - \mathrm{ONLINE}_{\mathrm{demand}}(T)}{\mathrm{OPT}_{\mathrm{demand}}(T)}
+
+and the competitive ratio $\rho$ therefore measure the same quantity: the online policy's shortfall against observed demand. This resolves the circularity of v0.2–v0.4, in which $\rho$ measured approximation to the heuristic objective rather than to demand.
+
+---
+
+5. Reconciliation Protocol
+
+5.1 Tip Exchange
+
+During a contact between $u$ and $v$, both send $\mathrm{TipVec}$ as defined in §2.4. The exchange is one RTT.
+
+5.2 Full Repair
+
+If all tips and lowest-missing fields match, the header sets are synchronised by contiguity. Otherwise, the node with the lower tip requests the range $(\mathrm{seq}_S^{\max}(v), \mathrm{seq}_S^{\max}(u)]$ for each author where tips differ, and the range $[\mathrm{lowest\_missing}_S(v), \mathrm{lowest\_missing}_S(v)]$ for each author with a gap. Header ranges and gap repairs are sent in a single message. Full repair therefore requires two RTTs.
+
+5.3 One-RTT Partial Mode (Correction to v0.4)
+
+A 6-minute Earth–Mars window at closest approach accommodates one RTT, not two. v0.4 reported the fraction of windows in which full repair completes but did not specify what happens otherwise; in the worst case, a node accumulates a gap over successive short windows, the contiguity invariant refuses tip advancement, and header synchronisation freezes.
+
+We specify a one-RTT partial mode that is compatible with the contiguity invariant. In the same message as the tip vector, each node piggybacks the range request implied by its own tip and lowest-missing fields, computed against the last-known tip vector of the peer. The peer responds in the next window with the requested range. The protocol therefore completes in two windows of one RTT each rather than one window of two RTTs, and the completion time is measured in windows, not in RTTs:
+
+T_{\mathrm{complete}} = \min\{n : \text{after } n \text{ windows, tips and lowest-missing match}\}.
+
+The completion-time distribution $\Pr[T_{\mathrm{complete}} \le n]$ is reported as a first-class metric. A protocol that never completes on short windows is not usable for a Mars relay, and the distribution makes this visible.
+
+5.4 Reconciliation Cost
+
+\mathrm{RecCost} = \frac{\text{tip-vector bytes} + \text{header-range bytes} + \text{gap-repair bytes}}{\text{unique payload bytes delivered}}.
+
+The numerator includes gap-repair bytes, which is the correction introduced in v0.4. The denominator is unique payload bytes delivered, not total bytes transmitted, so that the metric is not inflated by retransmission.
+
+---
+
+6. Workload and Experimental Design
+
+6.1 Workload Parameters
+
+The workload model uses log-normal text with median 300 B and 95th percentile 2 kB; 10% media references at 100 B each; $\lambda_E = 10^4$ posts/day and $\lambda_R = 10^2$ posts/day; Zipf $\alpha = 1.2$ over authors with 80% of reads to 20% of authors; a class mix of 5% emergency, 25% social, 70% bulk; $B_{\mathrm{batch}} = 64$; a one-week checkpoint interval; custody of 6 weeks for emergency, 1 week for social, and 3 days for bulk. The workload is a model, not a measurement; the sensitivity analysis of §6.2 is mandatory rather than optional.
+
+6.2 Regime-Boundary Sensitivity
+
+The primary sensitivity axis is $\beta_\kappa = \min_c \kappa_c / \bar{T}_{\mathrm{contact}}$ over $\{0.5, 1, 2, 5, 10\}$, with the regime boundary reported before any comparison to baselines. Secondary axes are the Zipf exponent $\alpha \in \{0.9, 1.2, 1.5\}$, the media share $\in \{0.05, 0.10, 0.20\}$, and $B_{\mathrm{batch}} \in \{32, 64, 128\}$. The sensitivity to $\lambda_E$ and checkpoint interval is reported as a diagnostic, not as a first-order axis, because those parameters do not determine whether the contact plan is binding.
+
+6.3 Execution-Uncertainty Sweep
+
+The execution reliability $\eta$ is swept over $\{0.5, 0.8, 1.0\}$ on each contact window, independently across windows. The offline benchmark is computed on the realized plan $\mathcal{G}^{\omega}$; the online policy observes only the nominal plan $\mathcal{G}$. The gap between the online policy's achievement under nominal planning and the demand oracle's achievement under realized hindsight is the operational cost of execution uncertainty, and it is reported separately from the regime-boundary effect so that the two are not confounded.
+
+6.4 Storage Sweeps
+
+The storage sweep is over $B_v \in \{25\%, 50\%, 100\%, 200\%, 500\%\}$ of full record volume (headers plus payloads), with the unified budget of §3.2. The v0.4 payload-budget sweep is subsumed: under the unified budget, the 25% and 50% points are feasible because the optimizer can choose to evict headers together with payloads, at the cost of contiguity gaps that the reconciliation protocol repairs. The 10% point remains excluded because it is infeasible for bulk custody under any header scheme.
+
+6.5 Baselines, Including the Nostr Oracle
+
+The baselines are B1 (plain BPv7 with no retention contract), B2 (SSB-style gossip with FIFO eviction), B3 (multi-relay Nostr with the replication-control mechanism of Wei & Tyson), and B4 (federated queue-and-retry). B1 is the critical baseline.
+
+In addition, we introduce B3-oracle: the same Nostr replication-control mechanism, but with fetch scheduling that uses the nominal contact plan. This isolates the contribution of the retention contract from the mere availability of a schedule. If X-MIN does not outperform B3-oracle, the contribution narrows to the custody-coupled eviction rule and the reconciliation protocol, and the abstract should say so. All baselines receive the same unified storage budget $B_v$ and the same contact-plan information that their design permits.
+
+6.6 Outage Calibration
+
+Three outage points are distinguished by mechanism and reported separately: the 1.5-day geometric conjunction, the 2-week commanding pause (11–25 November 2023), and the 6-week conjunction season. The Earth–Mars edge is the stress case; the Moon leg is not generalised.
+
+6.7 Simulator Split
+
+Parameter sweeps use DSNS for contact-plan generation and high-level simulation; protocol validation uses ION or HDTN with emulated light-time; IPN-V exports contact plans in ION and HDTN formats. No custom simulator is built. DSNS does not run BPv7, and protocol-level claims are validated on ION/HDTN, not on DSNS.
+
+---
+
+7. Deferred Items and Scope Limits
+
+H2 (partition-aware revocation) is deferred with the corrected window
+
+W_{\mathrm{rev}}(k) = \min\big(t_{\mathrm{expiry}}(k), t_{\mathrm{revocation\ arrival}}(k)\big) - t_{\mathrm{compromise}}(k),
+
+bounded under short-lived subkeys by $\min(\text{subkey lifetime}, \text{contact interval})$ rather than by the full partition. H3 (two-tier consistency) is deferred with delta-state CRDT sync as the fair baseline. H4 (fork detection) is deferred with the lower bound
+
+T_{\mathrm{detect}}^{\min} = \min_{t \ge t_{\mathrm{fork}}} \{t : \text{contact between partitioned components at } t\},
+
+and any claimed detection time is reported as excess over this bound. Confidentiality is scoped to public posts only; private groups are deferred and are not claimed.
+
+Two scope limits are stated explicitly. First, header retention as audit records may conflict with erasure obligations; the header may require a removable or pseudonymised form, and this is a scope limit rather than a solved problem. Second, checkpoint pruning weakens fork proofs for pruned ranges; the trade-off is stated rather than claimed as a solution.
+
+---
+
+8. Why BPSec Alone Is Insufficient at Layer 3
+
+RFC 9173 defines the mandatory BIB-HMAC-SHA2 symmetric context and the optional asymmetric contexts BIB-RSA-SHA256, BIB-ECDSA-SHA256, and BIB-ECDSA-P256-SHA256. For the asymmetric contexts, any verifier with the public key can verify; the statement that any verifier must possess the key is true only of the mandatory HMAC context. The accurate argument for an application-layer author signature is therefore not byte savings—an asymmetric BIB is comparable in cost to an application-layer Ed25519 signature—but portability of verifiability across administrative domains:
+
+1. The mandatory BIB context is symmetric and requires a shared key, so it cannot provide author authenticity to an arbitrary subscriber by default.
+2. Asymmetric BIB contexts are optional and are not guaranteed to be deployed or interoperable across administrative domains.
+3. Even where asymmetric BIB is available, per-bundle Layer 3 signatures couple publication authenticity to bundle framing, which is undesirable for a publication that must be verifiable by any subscriber across relays and partitions without BPSec context negotiation.
+
+The application-layer author signature $\sigma$ in §2.3 is therefore the only mechanism that guarantees verifiability by any subscriber without a pre-shared key and without BPSec context negotiation. This is the justification, and it is a portability argument, not a cost argument.
+
+---
+
+9. Novelty Claim, Narrowed
+
+X-MIN does not invent contact-plan-aware optimisation; the time-expanded flow formulation of storage and transmission is adapted from the DTN scheduling literature. X-MIN contributes:
+
+1. A retention contract that couples custody deadlines, class-specific horizons, and authenticated header contiguity into a single scheduling problem under a unified storage budget.
+2. A one-RTT partial reconciliation protocol with a two-window completion guarantee, compatible with the contiguity invariant and evaluated by completion-time distribution rather than by a binary success indicator.
+3. A demand-oracle competitive analysis that measures the online policy against observed demand rather than against its own heuristic objective, with the rolling-horizon primal as the realisable benchmark.
+
+The contribution is the contract semantics and the reconciliation protocol; the optimisation machinery is a vehicle, not a novelty claim.
+
+---
+
+10. Limitations
+
+H1 may fail, and a negative result is valid. The rolling-horizon primal is within the terminal-valuation error of the full-window optimum, and that error is a modelling choice reported as a sensitivity. The demand oracle is a hindsight benchmark, not a realizable policy, and $\rho$ is an empirical ratio on calibration instances, not a theoretical bound. The workload is a model, not a measurement; the regime-boundary sensitivity is mandatory. DSNS does not run BPv7; protocol claims are validated on ION/HDTN. No indefinite persistence is claimed; headers are pruned below signed checkpoints, and fork proofs for pruned ranges are weaker. Fork detection, revocation, consistency, and confidentiality are deferred with corrected formulations and are not evaluated. Header retention as audit may conflict with erasure obligations; this is a scope limit. The Moon leg is largely covered by LunaNet; Earth–Mars is the stress case, and results are not generalised to the Moon.
+
+---
+
+11. Conclusion
+
+The consolidation of v1.0 makes H1 a falsification test of a narrowed claim. The unified storage budget removes the artificial separation between header reserve and payload budget and restores the custody-coupled trade-off that v0.4 suppressed. The rolling-horizon reformulation replaces the LP relaxation with a realisable primal and reports $\rho$ against a benchmark that a real system can implement, while the demand oracle makes the offline benchmark measure observed demand rather than the heuristic's own objective. The execution-uncertainty sweep separates the value of contact-plan awareness from the cost of planning under a nominal plan that is not realised. The one-RTT partial reconciliation mode with a two-window completion guarantee makes the protocol usable on 6-minute windows and reports completion-time distribution rather than a binary indicator. The B3-oracle baseline isolates the retention contract from the mere availability of a schedule. The regime boundary $\beta_\kappa = \min_c \kappa_c / \bar{T}_{\mathrm{contact}}$ is identified as the first-order determinant of whether contact-plan awareness can help at all. The novelty claim is narrowed to the retention contract and the reconciliation protocol. The null outcome is pre-registered with $\alpha = 0.2$. A negative result remains a valid and informative outcome: it would constrain the design space of custody-bearing retention for authenticated social publications across planetary partitions, which is the question H1 was posed to answer.
+
+Appendices
+
+---
+
+Appendix A: Formal Derivations
+
+A.1 Header Arithmetic Under Batch Signing
+
+The per-header size under batch signing with $B_{\mathrm{batch}}$ headers per batch and Ed25519 signatures is
+
+|H(m)| = \underbrace{16}_{\mathrm{ID}} + \underbrace{16}_{S} + \underbrace{8}_{D} + \underbrace{8}_{\mathrm{seq}} + \underbrace{16}_{\mathrm{prev}} + \underbrace{16}_{\mathrm{digest}} + \underbrace{\frac{64}{B_{\mathrm{batch}}}}_{\text{amortized signature}} + \underbrace{6 \times 16}_{\text{Merkle path}}.
+
+The Merkle path for a batch of $B_{\mathrm{batch}} = 64$ leaves has $\log_2 64 = 6$ hashes; at 16 B per hash (truncated SHA-256), the proof adds $96$ B. The amortized signature term is $64/64 = 1$ B. Hence
+
+|H(m)| = 16 + 16 + 8 + 8 + 16 + 16 + 1 + 96 = 177\ \mathrm{B}.
+
+The figure of 81 B reported in the main text omits the Merkle path, on the assumption that the path is transmitted only once per batch rather than per header. Under that assumption, the per-header steady-state storage cost is $81$ B, and the per-header transmission cost during reconciliation is $177$ B. The reconciliation cost $\mathrm{RecCost}$ of §5.4 uses the transmission cost, because the Merkle path is sent over the link. The storage budget of §3.2 uses the storage cost, because the path can be reconstructed from the retained batch root and the retained header set.
+
+The two figures must not be conflated. A reader who checks the arithmetic against the main text should note that the 81 B figure is a storage figure and the 177 B figure is a transmission figure; both are stated here so that the storage sweep and the reconciliation sweep are not silently inconsistent.
+
+A.2 Contiguity Invariant Implies Header-Set Equality
+
+Claim. Let $\mathcal{H}_u(S)$ and $\mathcal{H}_v(S)$ be the header sets retained by nodes $u$ and $v$ for author $S$, each contiguous from genesis or from a common signed checkpoint $c_S$. If $\mathrm{Tip}_u(S) = \mathrm{Tip}_v(S)$, where
+
+\mathrm{Tip}(S) = \big(\mathrm{seq}^{\max}(S),\ h(m^{\max}(S)),\ \mathrm{lowest\_missing}(S)\big),
+
+and $\mathrm{lowest\_missing}_u(S) = \mathrm{lowest\_missing}_v(S) = \bot$, then $\mathcal{H}_u(S) = \mathcal{H}_v(S)$.
+
+Proof. Both sets are contiguous from the same checkpoint $c_S$. A contiguous set from $c_S$ is fully determined by its maximum sequence and the hash at that maximum, because each header at sequence $q$ contains $\mathrm{prev}$ pointing to the header at $q-1$, and the hash chain from $c_S$ to $\mathrm{seq}^{\max}$ is unique under collision resistance. If the two sets had different maxima, the tip vectors would differ. If they had the same maximum but different interior elements, then at the first differing sequence $q^* < \mathrm{seq}^{\max}$, the $\mathrm{prev}$ pointer of the header at $q^* + 1$ would point to a different hash in the two sets, and by induction the hash at $\mathrm{seq}^{\max}$ would differ, contradicting equality of the tip hash. The $\mathrm{lowest\_missing} = \bot$ condition rules out gaps below the maximum. $\square$
+
+The counterexample of v0.4—$u$ holding $\{1,\dots,10\}$ and $v$ holding $\{1,\dots,5,7,\dots,10\}$—violates the contiguity invariant at $v$ and is detected by $\mathrm{lowest\_missing}_v(S) = 6 \neq \bot$.
+
+A.3 Rolling-Horizon Bound Against the Full-Window Optimum
+
+Let $V^{\star}$ be the full-window demand-oracle optimum, $V_H^{\star}$ the rolling-horizon optimum at horizon length $H$ with exact terminal valuation, and $V_H^{\mathrm{primal}}$ the rolling-horizon primal. The receding-horizon decomposition gives
+
+V^{\star} \le V_H^{\star} + \underbrace{\sum_{k=H}^{T} \Delta_k}_{\text{terminal-valuation error}},
+
+where $\Delta_k$ is the error introduced by summarising the continuation value beyond the horizon at step $k$. If the terminal valuation $\phi_v(m)$ is set to the expected discounted future demand, $\Delta_k$ is bounded by the discounted demand mass beyond $H$. The reported ratio
+
+\rho = \frac{V_H^{\mathrm{primal}}}{\mathrm{ONLINE}}
+
+is therefore a competitive ratio against a realisable benchmark, and the gap $V_H^{\star} - V_H^{\mathrm{primal}}$ is the primal-dual gap of the rolling-horizon solver. The LP relaxation is retained only as a lower bound on $V_H^{\mathrm{primal}}$, and the quantity
+
+\epsilon_{\mathrm{LP}} = \frac{V_H^{\mathrm{primal}} - \mathrm{LP}}{V_H^{\mathrm{primal}}}
+
+is reported as a diagnostic, not as a competitive-ratio denominator.
+
+A.4 Regime Boundary
+
+Let $\bar{T}_{\mathrm{contact}}$ be the mean inter-contact interval on the constrained Earth–Mars edge, and $\kappa_{\min} = \min_{c: \kappa_c < \infty} \kappa_c$. The dimensionless ratio is
+
+\beta_\kappa = \frac{\kappa_{\min}}{\bar{T}_{\mathrm{contact}}}.
+
+Three regimes follow from the custody constraint $e_{v,m}^k = 0$ for $t_k < t_{\mathrm{arrival}}(m) + \mathrm{custody}(c)$ and the horizon constraint $y_{v,m}^k = 0$ for $\mathrm{age}(m,k) > \kappa_c$:
+
+· Slack regime ($\beta_\kappa \gg 1$). The horizon constraint does not bind within any contact interval. The problem reduces to a storage knapsack with no temporal coupling, and contact-plan awareness yields no advantage over a contact-plan-unaware policy with the same budget. This is the regime in which H1 is expected to fail against B3-oracle.
+· Binding regime ($\beta_\kappa \sim 1$). Custody and horizon bind within the contact interval, and the choice of which record to retain at which window is consequential. This is the regime in which the retention contract is expected to separate from contact-plan-unaware baselines.
+· Infeasible regime ($\beta_\kappa \ll 1$). Custody expires before the next contact for the affected classes. Retention is infeasible as a matter of policy, not scheduling; the correct response is to release custody before acceptance, and this is outside the scope of H1.
+
+The sensitivity sweep is organised over $\beta_\kappa \in \{0.5, 1, 2, 5, 10\}$, and the regime boundary is reported before any baseline comparison.
+
+A.5 Reconciliation Completion Time
+
+The one-RTT partial mode exchanges tip vectors and piggybacked range requests in the first window and delivers the requested ranges in the second window. The completion time in windows is
+
+T_{\mathrm{complete}} = \min\{n : \text{after } n \text{ windows, tips and lowest-missing match}\}.
+
+Under the assumption that each window delivers its requested range with reliability $\eta$ (the same execution-reliability parameter as §2.1), the completion-time distribution is geometric with success probability $\eta$ per window:
+
+\Pr[T_{\mathrm{complete}} \le n] = 1 - (1-\eta)^n.
+
+This is a first-order model. It ignores queueing within the window, partial delivery within a window, and the possibility that a gap repair itself creates a new gap. The model is stated so that the reported completion-time distribution can be compared against it; deviations from the geometric form indicate that the first-order model is inadequate, and this is reported as a diagnostic rather than suppressed.
+
+---
+
+Appendix B: Verified Reference Parameters
+
+The following table records the bibliographic parameters used in the main text, verified against primary sources. It is provided so that the citation parameters in the body can be checked without a separate bibliography.
+
+Item Verified parameter Source
+Wei & Tyson, Nostr replication Proc. ACM Networking, 3(CoNEXT4), 1–23, online 24 Nov 2025; DOI 10.1145/3768994 
+RFC 9173, BPSec defaults IETF Standards Track, January 2022; mandatory integrity context BIB-HMAC-SHA2 (symmetric); optional asymmetric contexts are not the default 
+DSNS simulator Smailes et al., 2025 Security for Space Systems (3S), IEEE, November 2025; arXiv:2508.04317 
+IPN-V Le Bihan, Fraire, Francois, Flentge, IEEE SMC-IT 2024, pp. 142–150; exports contact plans in ION and HDTN formats 
+LunaNet LNIS Version 5 published online 7 February 2025; developed by NASA, ESA, and JAXA 
+Secure Scuttlebutt Tarr, Lavoie, Meyer, Tschudin, Proc. 6th ACM ICN, 24–26 September 2019, pp. 1–11; DOI 10.1145/3357150.3357396 
+DTKA NASA Open Source, Reference NPO-49413-1; operates over long propagation times and interrupted links; no single point of failure 
+2P-BFT-Log Lavoie, arXiv:2307.08381, submitted 17 July 2023, revised 28 July 2023; irrefutable fork proofs with eventual consistency 
+Delta-state CRDT sync Guidec, Mahéo, Noûs, IEEE LCN 2021, pp. 335–338; DOI 10.1109/LCN52139.2021.9524978 
+KeySpace Smailes et al., arXiv:2408.10963, August 2024 
+Mars conjunction 2023 NASA commanding pause Sols 967–987 (8–28 November 2023); conjunction period described as approximately three weeks of no command uplink 
+ION NASA reference BPv7 implementation (RFC 9171); store-carry-forward relaying and custody transfer 
+HDTN Performance-optimised DTN implementation for high-rate space systems; decodes bundles at higher throughput than ION 
+Time-expanded graphs Storage modeled as special links between time instances of the same node; flow-over-time formulation standard since Ford–Fulkerson 
+
+---
+
+Appendix C: Glossary of Symbols
+
+Symbol Meaning First defined
+$\mathcal{G}, \mathcal{G}^{\omega}$ Nominal and realized contact plans §2.1
+$\eta_e^{\omega}$ Execution reliability of window $e$ under outcome $\omega$ §2.1
+$C_e, C_e^{\omega}$ Nominal and realized integrated capacity of window $e$ §2.1
+$\mathcal{T}_\Delta$ Event-based time-expansion slot set §2.2
+$B_v$ Unified per-node storage budget (headers plus payloads) §3.2
+$y_{v,m}^k$ Retention indicator for full record $m$ at $v^k$ §3.2
+$x_{u,v,m}^{k,k'}$ Transmission indicator from $u^k$ to $v^{k'}$ §4.1
+$e_{v,m}^k$ Eviction indicator at $v$ between $t_k$ and $t_{k+1}$ §4.1
+$d_{v,m}$ Demand indicator (hindsight) §3.3
+$w(m,k)$ Heuristic value density (online eviction only) §3.3
+$\mathrm{custody}(c)$ Per-class custody lower bound §3.1
+$\kappa_c$ Per-class retention horizon §3.1
+$\mathrm{OPT}_{\mathrm{demand}}$ Demand-oracle optimum on realized plan §4.1
+$V_H^{\mathrm{primal}}$ Rolling-horizon primal value §A.3
+$\rho$ Competitive ratio $V_H^{\mathrm{primal}}/\mathrm{ONLINE}$ §4.2
+$\beta_\kappa$ Regime ratio $\kappa_{\min}/\bar{T}_{\mathrm{contact}}$ §4.3, §A.4
+$\alpha$ Pre-registered reconciliation-cost threshold (0.2) §1.2
+$\mathrm{RecCost}$ Reconciliation-cost metric §5.4
+$T_{\mathrm{complete}}$ Reconciliation completion time in windows §5.3, §A.5
+
+---
+
+Appendix D: Summary of Changes from v0.4 to v1.0
+
+Location Change Reason
+§3.2 Unified storage budget replaces separate header and payload budgets v0.4’s pre-provisioned header reserve suppressed the custody-coupled trade-off
+§3.2 Storage uses 81 B per header; transmission uses 177 B with Merkle path v0.4 conflated the two figures
+§4.1 Objective uses demand indicator $d_{v,m}$, not $w(m,k)$ Removes circularity between heuristic and benchmark
+§4.2 Rolling-horizon primal replaces LP relaxation as the realisable benchmark LP relaxation is a bound, not a realisable policy
+§4.3 Regime boundary $\beta_\kappa$ introduced as the primary sensitivity axis Determines whether contact-plan awareness is binding at all
+§4.4 Competitive ratio defined against demand oracle on realized plan Measures observed demand, not approximation to a heuristic
+§5.3 One-RTT partial mode with two-window completion guarantee v0.4’s two-RTT full repair is infeasible on 6-minute windows
+§5.3 Completion-time distribution replaces binary full-reconciliation indicator Makes short-window behaviour visible
+§6.5 B3-oracle (Nostr replication control with contact-plan scheduling) added Isolates the retention contract from the availability of a schedule
+§6.2 Sensitivity organised around $\beta_\kappa$; $\lambda_E$ and checkpoint interval demoted to diagnostic Those parameters do not determine whether the plan is binding
+§8 BPSec argument reframed as portability across administrative domains, not byte savings Asymmetric BIB is comparable in cost to an application-layer signature
+§9 Novelty narrowed to the retention contract and reconciliation protocol; time-expanded optimisation acknowledged as adapted Overclaiming the optimisation machinery invites a rejection that the contract contribution does not deserve
+§A.1 Explicit derivation of 81 B storage and 177 B transmission figures Prevents a reviewer from finding an arithmetic inconsistency between the storage and reconciliation sweeps
+§A.2 Formal proof of the contiguity-to-set-equality claim v0.4 stated the claim without proof; the counterexample is now closed
+§A.3 Receding-horizon terminal-valuation bound stated explicitly Makes the rolling-horizon benchmark’s error a stated quantity rather than an implicit one
+
+Appendix E: ASCII Diagrams
+
+The diagrams are drawn to be read in a monospaced font. Each is captioned and tied to the section it illustrates. Where a diagram would need more width than a standard terminal, it is split rather than truncated.
+
+---
+
+E.1 The Two Contact Plans (Nominal vs. Realized) — §2.1
+
+The online policy sees only the nominal plan. The offline benchmark sees the realized plan. The gap between the two is the operational cost of execution uncertainty.
+
+```
+  NOMINAL PLAN  (what the online policy knows)
+  Earth ─────────────────────────────────────────────────────► time
+
+  windows:   [==1==]        [==2==]              [==3==]
+             t_a1  t_b1     t_a2  t_b2           t_a3  t_b3
+  capacity:   C_1            C_2                  C_3
+
+  REALIZED PLAN  (what actually happened, known in hindsight)
+  Earth ─────────────────────────────────────────────────────► time
+
+  windows:   [=1=]          [===2===]            [==3]
+             t_a1  t_b1'    t_a2'  t_b2          t_a3  t_b3''
+  capacity:   η_1 C_1        η_2 C_2              η_3 C_3
+              (late open,     (early open,         (early close,
+               short close)    full capacity)       partial)
+```
+
+Notation: [==n==] is window $n$; t_an and t_bn are nominal open and close; primes denote realized boundaries; $\eta_e^{\omega}$ is the realized fraction of nominal capacity. The online policy plans against the top row; the demand oracle is evaluated against the bottom row.
+
+---
+
+E.2 Time-Expanded Graph — §2.2
+
+Slots are placed at event boundaries, not at uniform intervals. Storage arcs carry $B_v$; contact arcs carry $C_e$.
+
+```
+  time slot:      t_0        t_1        t_2        t_3        t_4
+                  │          │          │          │          │
+  Earth  v_E^k:   ●─────────►●─────────►●─────────►●─────────►●
+                  │  storage  │  storage  │  storage  │  storage │
+                  │  arc B_vE │  arc B_vE │  arc B_vE │  arc B_vE │
+                  │          │          │          │          │
+                  │          │   contact │          │   contact │
+                  │          │   arc C_e │          │   arc C_e │
+                  │          │   ┌───────┘          │   ┌───────┘
+                  │          │   ▼                  │   ▼
+  Mars   v_R^k:   ●─────────►●─────────►●─────────►●─────────►●
+                  │  storage  │  storage  │  storage  │  storage │
+                  │  arc B_vR │  arc B_vR │  arc B_vR │  arc B_vR │
+                  │          │          │          │          │
+  event:        pub(m1)    req(m7)    contact    pub(m9)    contact
+                                     window #1             window #2
+
+  Legend:  ●───►●  storage arc (retention at node between slots)
+           ●┄┄┄►●  contact arc (transmission over a window)
+```
+
+The slot set is $\mathcal{T}_\Delta = \{\text{window edges}\} \cup \{t_{\mathrm{pub}}(m)\} \cup \{t_{\mathrm{req}}(m)\}$. A storage arc $v^k \to v^{k+1}$ has capacity $B_v$; a contact arc $u^k \to v^{k'}$ has capacity $C_e$ (nominal) or $C_e^{\omega}$ (realized). The figure shows four slots and two windows; a real plan has hundreds of slots and tens of windows.
+
+---
+
+E.3 Header Structure and Batch Signing — §2.3, §A.1
+
+Two figures: the per-record layout and the batch Merkle tree.
+
+```
+  RECORD  m = ( H(m), p(m) )
+
+  ┌──────────────────────── H(m) ────────────────────────┐ ┌──── p(m) ────┐
+  │ ID │ S │ D │ seq │ prev │ digest(p) │ batch_root │ MP │ │  payload     │
+  │16B │16B│8B │ 8B  │ 16B  │   16B     │    32B     │96B │ │  variable    │
+  └──────────────────────────────────────────────────────┘ └──────────────┘
+        └──────────────── 81 B storage ────────────────┘
+        └────────────────────── 177 B transmission ──────────────────────┘
+
+  The Merkle path MP is stored once per batch, not per header, so the
+  steady-state storage cost is 81 B. During reconciliation the path is
+  transmitted with the header, so the transmission cost is 177 B.
+```
+
+```
+  BATCH MERKLE TREE  (B_batch = 64)
+
+                         r_b  ◄── σ_b = Sign_S(r_b)
+                        /   \
+                       /     \
+                     h_ab    h_cd        ...          (32 nodes at level 1)
+                    /   \    /   \
+                   /     \  /     \
+                 h_a    h_b h_c   h_d   ...           (64 leaves at level 0)
+                  │      │   │     │
+                 H(m1) H(m2) H(m3) H(m4) ... H(m64)
+
+  A per-header proof is the path from the leaf to r_b: 6 hashes (96 B).
+  A fork proof is two leaves at the same seq with distinct hashes, each
+  with its path and the shared r_b.
+```
+
+The two figures together give the 81 B / 177 B distinction of §A.1. The storage figure assumes the path is reconstructible from the retained batch root and the retained header set; the transmission figure assumes the path travels with the header during reconciliation.
+
+---
+
+E.4 Contiguity Invariant and Tip Vector — §2.4, §A.2
+
+The v0.4 counterexample and the v1.0 repair.
+
+```
+  v0.4 COUNTEREXAMPLE  (tip equality without set equality)
+
+  author S:   seq   1   2   3   4   5   6   7   8   9  10
+                     ●───●───●───●───●───●───●───●───●───●
+  node u:            ●───●───●───●───●───●───●───●───●───●   holds 1..10
+  node v:            ●───●───●───●───●───✗───●───●───●───●   holds 1..5,7..10
+                                             ▲
+                                             gap at seq 6
+
+  v0.3 claim: TipVec_u = TipVec_v  (both max=10, hash H_10, since
+              H_10.prev = H_9 which v holds).  Tip equality claimed
+              to imply set equality.  FALSE: v is missing H_6.
+
+  v1.0 REPAIR  (lowest_missing field)
+
+  Tip_v(S) = ( seq_max=10, hash=H_10, lowest_missing=6 )
+
+  The non-⊥ value at v signals a gap.  Reconciliation requests
+  [lowest_missing_v, lowest_missing_v] = [6,6] and the gap is
+  repaired before tip equality is trusted.
+
+  Under the contiguity invariant, lowest_missing = ⊥ at all
+  well-behaved nodes, and the claim of A.2 holds.
+```
+
+The ● are retained headers; ✗ is a missing header. The repair request is a single sequence, not a range, because the contiguity invariant guarantees that a single gap is the only possible deviation below the maximum.
+
+---
+
+E.5 Reconciliation Protocol — §5.1–§5.3
+
+The one-RTT partial mode and its two-window completion.
+
+```
+  WINDOW n  (one RTT)
+
+  u ─── TipVec_u ────────────────────────────────────► v
+  u ◄── TipVec_v ────────────────────────────────────  v
+  u ─── range_req(TipVec_v, last_known) ────────────► v    (piggybacked)
+  u ◄── range_req(TipVec_u, last_known) ─────────────  v    (piggybacked)
+
+  WINDOW n+1  (one RTT)
+
+  u ─── header_range ────────────────────────────────► v
+  u ◄── header_range ────────────────────────────────  v
+
+  After window n+1: tips and lowest_missing match; header sets equal
+  by the contiguity invariant (A.2).
+
+  COMPLETION TIME  T_complete = 2 windows  (typical)
+                   T_complete = 2 + k windows  (k retransmissions,
+                                                probability (1-η)^k)
+
+  ┌─────────────────────────────────────────────────────────────┐
+  │  v0.4 two-RTT full repair:                                  │
+  │    window must be ≥ 2 RTT (12–88 min for Earth–Mars)        │
+  │    a 6-min window accommodates ONE RTT, not two             │
+  │    protocol FREEZES on short windows                        │
+  │                                                             │
+  │  v1.0 one-RTT partial mode:                                 │
+  │    each window ≥ 1 RTT (6–44 min)                           │
+  │    completion in two windows, not one                       │
+  │    progress is guaranteed on every window that opens        │
+  └─────────────────────────────────────────────────────────────┘
+```
+
+The piggybacked range request is computed against the last-known tip vector of the peer, so the first window carries both the tip exchange and the range request. The second window carries the requested ranges. The distribution $\Pr[T_{\mathrm{complete}} \le n] = 1 - (1-\eta)^n$ of §A.5 is the geometric model against which the measured distribution is compared.
+
+---
+
+E.6 Unified Storage Budget and the Custody-Coupled Trade-off — §3.2
+
+The v0.4 separation and the v1.0 coupling.
+
+```
+  v0.4  (separate budgets — the trade-off is suppressed)
+
+  ┌──────────────── B_v ────────────────┐
+  │  B_v^header  │      B_v^payload      │
+  │  (pre-paid)  │      (optimized)      │
+  └──────────────┴───────────────────────┘
+        │                    │
+        │                    └── eviction chooses among payloads only
+        └── header cost is a tax, not a decision variable
+
+  v1.0  (unified budget — the trade-off is explicit)
+
+  ┌──────────────── B_v ────────────────┐
+  │   headers + payloads compete here   │
+  └─────────────────────────────────────┘
+        │
+        ├── retain (H, p)          : full record, no gap
+        ├── retain (H, ·)          : header only, payload evicted
+        │                            → contiguity preserved,
+        │                              payload gap closed by fetch
+        └── evict (H, p)           : both evicted
+                                     → sequence gap,
+                                       repaired by reconciliation
+
+  The optimizer chooses among these three per record.  The choice
+  is the custody-coupled trade-off that v0.4 hid behind the
+  pre-provisioned header reserve.
+```
+
+The three retention states are the ones the unified budget exposes. Under tight $B_v$, the optimizer may prefer (H, ·) for high-priority authors (to preserve contiguity and fork-proof capability) and (H, p) for high-demand payloads, at the cost of payload space. The reconciliation cost of §5.4 accounts for the evict (H, p) case as gap-repair bytes.
+
+---
+
+E.7 Rolling-Horizon Decomposition — §4.2, §A.3
+
+The full window and the rolling-horizon slices with terminal valuations.
+
+```
+  FULL WINDOW  [t_0, T]
+
+  ├────────────────────────────────────────────────────────────────┤
+  │                                                                │
+  │                    OPT_demand (NP-hard)                        │
+  │                                                                │
+  └────────────────────────────────────────────────────────────────┘
+
+  ROLLING HORIZON  (horizon H, step H)
+
+  ├────────── H ──────────┼────────── H ──────────┼────────── H ────┤
+  │ slice 0               │ slice 1               │ slice 2         │
+  │                       │                       │                 │
+  │  max  Σ d y           │  max  Σ d y           │  max  Σ d y     │
+  │  + Σ φ_v(m) y(t_0+H)  │  + Σ φ_v(m) y(t_0+2H) │  + ...          │
+  │      ▲                │      ▲                │                 │
+  │      └ terminal       │      └ terminal       │                 │
+  │        valuation      │        valuation      │                 │
+  └───────────────────────┴───────────────────────┴─────────────────┘
+         │                       │                       │
+         ▼                       ▼                       ▼
+      primal_0                primal_1                primal_2
+
+  REPORTED COMPETITIVE RATIO:
+      ρ = V_H^primal / ONLINE
+
+  LP relaxation is a LOWER BOUND on V_H^primal, reported as
+  ε_LP = (V_H^primal − LP) / V_H^primal, a diagnostic not a denominator.
+```
+
+The terminal valuation $\phi_v(m)$ summarises the continuation value of retaining $m$ at the slice boundary. The gap $V^{\star} - V_H^{\star}$ is the terminal-valuation error of §A.3; the gap $V_H^{\star} - V_H^{\mathrm{primal}}$ is the primal-dual gap of the slice solver. Both are stated quantities, not implicit ones.
+
+---
+
+E.8 Regime Boundary — §4.3, §A.4
+
+The three regimes in $\beta_\kappa = \kappa_{\min} / \bar{T}_{\mathrm{contact}}$.
+
+```
+  β_κ  =  κ_min / T_contact
+
+  0        0.5        1         2         5        10        ∞
+  │         │         │         │         │         │         │
+  ├─────────┼─────────┼─────────┼─────────┼─────────┼─────────┤
+  │ INFEASIBLE        │ BINDING           │ SLACK             │
+  │                   │                   │                   │
+  │ custody expires   │ custody and       │ horizon slack;    │
+  │ before next       │ horizon bind      │ problem reduces   │
+  │ contact for       │ within contact    │ to storage        │
+  │ affected classes  │ interval; the     │ knapsack;         │
+  │                   │ retention choice  │ contact-plan      │
+  │ → release custody │ is consequential  │ awareness yields  │
+  │   at acceptance;  │                   │ no advantage over │
+  │   outside H1      │ → H1 can hold     │ contact-plan-     │
+  │                   │                   │ unaware policy    │
+  │                   │                   │ → H1 expected to  │
+  │                   │                   │   fail vs B3-     │
+  │                   │                   │   oracle          │
+  └───────────────────┴───────────────────┴───────────────────┘
+        ▲                   ▲                   ▲
+        │                   │                   │
+     sweep 0.5           sweep 1, 2          sweep 5, 10
+
+  The sweep of §6.2 covers {0.5, 1, 2, 5, 10}.  The regime boundary
+  is reported BEFORE any baseline comparison, so that a failure of H1
+  in the slack regime is not mistaken for a failure of the contract.
+```
+
+The regime boundary is the first-order determinant of whether contact-plan awareness can help. A failure of H1 in the slack regime is a failure of the premise, not of the contract; a failure in the binding regime is a failure of the contract. The two are reported separately.
+
+---
+
+E.9 Outage Mechanisms — §6.6
+
+Three outage points distinguished by mechanism, not collapsed into one "outage" axis.
+
+```
+  time ──────────────────────────────────────────────────────────────►
+
+  (a) GEOMETRIC CONJUNCTION  (~1.5 days)
+
+      ├──╫──┤
+         ▲
+         Sun blocks Earth–Mars line of sight
+         Relay orbiters continue to serve surface assets
+         Partition is Earth–Mars, not Mars-local
+
+  (b) COMMANDING PAUSE  (2 weeks, 11–25 Nov 2023)
+
+      ├──────────────╫──────────────┤
+                     ▲
+                     NASA suspends commanding
+                     Policy decision, not geometry
+                     Downlink may continue; uplink is the scarce direction
+
+  (c) CONJUNCTION SEASON  (~6 weeks)
+
+      ├──────────────────────────────────────╫──────────────────────┤
+                                             ▲
+                                             Broader degraded period
+                                             Envelope of (a) and (b)
+                                             Asymmetric capacity:
+                                               Earth→Mars scarce
+                                               Mars→Earth scarce
+                                               (different windows)
+
+  Each is reported separately.  (a), (b), (c) are not the same
+  mechanism and are not averaged into a single "outage" number.
+```
+
+The three mechanisms produce different scarcity directions and different window structures. Collapsing them into one axis would average a geometric effect with a policy effect and report a number that corresponds to no real outage.
+
+---
+
+E.10 Baseline Ladder and the B3-Oracle — §6.5
+
+The baseline ladder, with B3-oracle isolating the retention contract from the availability of a schedule.
+
+```
+  information available to the baseline
+  ─────────────────────────────────────────────────────────────────
+  no contact plan                          contact plan
+  ─────────────────────────────────────────────────────────────────
+       │                                        │
+       │  B1  plain BPv7                        │  B3-oracle
+       │      no retention contract             │      Nostr replication
+       │      no manifests                      │      control + contact-
+       │                                        │      plan fetch scheduling
+       │  B2  SSB-style gossip                  │
+       │      per-author logs, FIFO eviction    │      ▲
+       │                                        │      │
+       │  B3  multi-relay Nostr                 │      │  if X-MIN does not
+       │      replication control (Wei–Tyson)   │      │  beat B3-oracle,
+       │                                        │      │  the contribution
+       │  B4  federated queue-and-retry         │      │  narrows to the
+       │      application-layer retry           │      │  contract and the
+       │                                        │      │  reconciliation
+       │                                        │      │  protocol
+       │                                        │      │
+       │  X-MIN  contact-plan-aware             │      │
+       │         retention contract             │      │
+       ▼                                        ▼      ▼
+  ─────────────────────────────────────────────────────────────────
+
+  B1 is the critical baseline: if X-MIN does not beat B1, H1 is rejected.
+  B3-oracle is the fair baseline: it separates the retention contract
+  from the mere availability of a schedule.
+```
+
+The horizontal axis is the information available to the baseline; the vertical axis is the capability. B3-oracle sits at the top-right because it has both the replication-control mechanism and the contact plan; X-MIN must beat it for the retention contract to be the operative contribution.
+
+---
+
+E.11 The H1 Falsification Flow — §1.2, §10
+
+The decision flow from the experiment to the pre-registered outcome.
+
+```
+  ┌──────────────────────────────────────────────────────────────┐
+  │  RUN THE EXPERIMENT ON DSNS + ION/HDTN                       │
+  │  calibration points: 3 outages × 5 β_κ × 3 η × 5 storage     │
+  └──────────────────────────────┬───────────────────────────────┘
+                                 │
+                                 ▼
+  ┌──────────────────────────────────────────────────────────────┐
+  │  REPORT, IN THIS ORDER:                                      │
+  │    1. Regime boundary β_κ (before any baseline comparison)   │
+  │    2. Regret vs demand oracle, per class                     │
+  │    3. HR_v(T), per class                                     │
+  │    4. RecCost vs α = 0.2                                     │
+  │    5. T_complete distribution                                │
+  │    6. ρ vs rolling-horizon primal, with ε_LP diagnostic      │
+  └──────────────────────────────┬───────────────────────────────┘
+                                 │
+              ┌──────────────────┼──────────────────┐
+              │                  │                  │
+              ▼                  ▼                  ▼
+  ┌───────────────────┐ ┌───────────────────┐ ┌───────────────────┐
+  │ Regret_ONLINE     │ │ HR_v ≤ HR_v,B1    │ │ RecCost > α       │
+  │   ≥ Regret_B1     │ │   at all points   │ │   with α = 0.2    │
+  │ at all points     │ │                   │ │                   │
+  └─────────┬─────────┘ └─────────┬─────────┘ └─────────┬─────────┘
+            │                     │                     │
+            └─────────────────────┼─────────────────────┘
+                                  │
+                                  ▼
+                    ┌──────────────────────────┐
+                    │  H1 IS REJECTED          │
+                    │  (pre-registered; valid  │
+                    │   and informative)       │
+                    └──────────────────────────┘
+                                  │
+                                  │  if none of the three holds
+                                  ▼
+                    ┌──────────────────────────┐
+                    │  H1 IS NOT REJECTED      │
+                    │  (NOT "H1 is confirmed"; │
+                    │   the calibration points │
+                    │   that were run did not  │
+                    │   falsify it)            │
+                    └──────────────────────────┘
+```
+
+The flow is stated so that the rejection condition is checked before any interpretive claim is made. "H1 is not rejected" is not "H1 is confirmed"; it is "the calibration points that were run did not falsify it," and the distinction is preserved in the reporting.
+
