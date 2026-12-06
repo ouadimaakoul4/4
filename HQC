@@ -1,0 +1,640 @@
+Binding of Deployed HQC in Split-Key PRF Combiners: A Theoretical Treatment
+
+Abstract
+
+This work develops a theoretical treatment of the binding security of the deployed HQC (specification of 12 October 2026) when composed with ML-KEM under split-key PRF combiners. We define the two binding notions of interest — X-BIND-K-CT and X-BIND-K-PK — in their unfiltered form, in which the adversary may submit any two ciphertexts (or any valid keypair and common ciphertext) and the implicit-rejection path is not excluded. We instantiate the combiner with a single-hash KDF modelled as a random oracle, which removes the collision-resistance assumption on the outer key derivation that an XOR-of-PRFs construction would require. Under this instantiation we obtain two results. First, when the HQC ciphertext is included in the transcript hash $\tau$, both binding notions hold under collision resistance of the hash and the random-oracle property of the KDF; no HQC-specific binding is used. Second, when the HQC ciphertext is omitted from $\tau$ under ciphertext second-preimage resistance, X-BIND-K-CT reduces tightly to the unfiltered X-BIND-K-CT of the deployed HQC. The principal open problem is therefore the self-contained binding analysis of the deployed HQC's implicit-rejection derivation, which we separate from the combiner's algebraic structure and for which we give a proof template conditional on two specification properties. We do not import an external HQC* result: we identify the specification-reading obligation — the inheritance by the 12 October 2026 version of the August 2025 modification — that a self-contained proof must discharge. We record the boundary between proved, assumed, and open claims, and we scope the empirical and mechanisation work in a manner that does not overstate what those methods can establish.
+
+---
+
+1. Introduction
+
+The standardisation of ML-KEM and the selection of HQC for FIPS 207 have made hybrid deployment of post-quantum KEMs an operational concern. The immediate requirement is IND-CCA security of the combined KEM under the hypothesis that at least one component is IND-CCA. This is now settled for the split-key PRF template with ciphertext second-preimage resistance, as proved by Alagic, Bajaj, and Kocoglu for the generic FO class. It is not the subject of this work.
+
+A separate and strictly stronger requirement is binding: the combined KEM must not admit two distinct ciphertexts that decapsulate to the same shared secret, or two distinct keypairs under which a common ciphertext decapsulates identically. Binding underwrites downgrade resilience in hybrid protocols; it is the property that an adversary cannot force two interpretations of a single ciphertext to agree in secret. Binding does not follow from IND-CCA, and its analysis for deployed implementations is complicated by three features: the implicit-rejection path, the treatment of the transcript hash in the key derivation, and the possibility that a ciphertext component is omitted from that hash under second-preimage resistance.
+
+The deployed HQC specification of 12 October 2026 inherits from the August 2025 revision a set of changes to the Fujisaki–Okamoto transform that affect binding. The changes absorb the encapsulation key into the derivation of the shared secret and of the implicit-rejection value and absorb a 16-byte salt into the ciphertext. The August 2025 revision was made to address an IND-CCA2 concern and to improve binding; whether the deployed specification coincides, at the level of binding, with the modified transform analysed by Krämer, Struck, and Weishäupl is a matter that requires verification against the specification text rather than assumption. The present work separates the algebraic structure of the combiner — which is elementary once the correct instantiation is used — from the self-contained binding analysis of the deployed HQC, which is the principal open problem.
+
+Section 2 fixes notation and states the unfiltered binding notions. Section 3 presents the combiner with a single-hash KDF. Sections 4 and 5 establish binding in the two regimes of interest. Section 6 gives a proof template for the deployed HQC's binding. Sections 7 and 8 record what is proved, assumed, and open, and scope the mechanisation and empirical work accordingly.
+
+---
+
+2. Preliminaries
+
+2.1 Implicitly-rejecting KEMs
+
+A KEM with implicit rejection is a triple $K = (KG, Enc, Dec)$ where $KG$ returns $(pk, sk)$, $Enc(pk)$ returns $(c, K)$, and $Dec(sk, c)$ returns either a shared secret $K$ or an implicit-rejection value $\bar{K}(sk, c)$, without an explicit $\bot$ symbol. The rejection value is a deterministic function of $(sk, c)$; we do not require it to be independent of $c$, and the analysis that follows relies on this possibility.
+
+For a pair of KEMs $K_1 = (KG_1, Enc_1, Dec_1)$ and $K_2 = (KG_2, Enc_2, Dec_2)$, a combiner is a triple $(KG, Enc, Dec)$ that invokes $K_1$ and $K_2$ and aggregates their outputs.
+
+2.2 Binding notions
+
+Definition 2.1 (X-BIND-K-CT, unfiltered). For $\mathrm{X} \in \{\mathrm{HON}, \mathrm{LEAK}\}$, with $\mathrm{inp}_{\mathrm{HON}} = pk$ and $\mathrm{inp}_{\mathrm{LEAK}} = (pk, sk)$, the X-BIND-K-CT advantage of an adversary $\mathcal{A}$ is
+
+\mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}CT}}_{\mathcal{A}}(\lambda) = \Pr\!\left[ \begin{array}{l} (pk, sk) \leftarrow KG(\lambda) \\ (c, c') \leftarrow \mathcal{A}(\mathrm{inp}_{\mathrm{X}}) \\ c \neq c' \ \land\ Dec(sk, c) = Dec(sk, c') \end{array} \right].
+
+The definition is unfiltered: the adversary's submitted ciphertexts need not satisfy any validity predicate, and the rejection path is included. This is the form under which the pre-modification HQC's binding failure is visible, and it is the form the present work analyses.
+
+Definition 2.2 (X-BIND-K-PK, unfiltered). The X-BIND-K-PK advantage is
+
+\mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}PK}}_{\mathcal{A}}(\lambda) = \Pr\!\left[ \begin{array}{l} (pk, sk) \leftarrow KG(\lambda) \\ (pk^\star, sk^\star, c) \leftarrow \mathcal{A}(\mathrm{inp}_{\mathrm{X}}) \\ pk^\star \neq pk \ \land\ (pk^\star, sk^\star) \in \mathsf{Supp}(KG) \\ Dec(sk, c) = Dec(sk^\star, c) \end{array} \right].
+
+The membership condition $(pk^\star, sk^\star) \in \mathsf{Supp}(KG)$ replaces the ill-typed $pk^\star = KG(sk^\star)$ of a naive formulation. Because $KG$ is typically randomised, the correct requirement is that the pair lie in the support of the key-generation distribution, not that it equal a specific invocation. Where the KEM admits a deterministic seed-expansion $\mathsf{Expand}$ with $KG = \mathsf{Expand} \circ \mathsf{SeedGen}$, the condition can be rephrased as existence of a seed $r^\star$ with $\mathsf{Expand}(r^\star) = (pk^\star, sk^\star)$.
+
+Definition 2.3 (component X-BIND-K-CT of HQC). We write $\mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}CT}}_{\mathrm{HQC}, \mathcal{A}}(\lambda)$ for Definition 2.1 instantiated with the deployed HQC (specification of 12 October 2026) as the KEM.
+
+2.3 On the filter
+
+A variant of Definitions 2.1 and 2.2 replaces the winning condition by $Dec(sk, c) \neq \bar{K}(sk, c)$ and $Dec(sk^\star, c) \neq \bar{K}(sk^\star, c)$, excluding the rejection path from both sides. The filter is not innocuous: for the pre-modification HQC, the binding failure identified by Krämer, Struck, and Weishäupl occurs precisely when two distinct invalid ciphertexts decapsulate to the same implicit-rejection value. A filtered definition would exclude these pairs and, in doing so, may allow the pre-modification HQC to pass the very notion that the modification was made to satisfy. The filter is therefore avoided throughout this work. The combiner's implicit-rejection path, in particular, is analysed under Definition 2.1 without exclusion.
+
+---
+
+3. The combiner
+
+3.1 Construction
+
+Let $\mathsf{H} : \{0,1\}^* \to \{0,1\}^{2\lambda}$ and $\mathsf{KDF} : \{0,1\}^* \to \{0,1\}^{\ell}$ be modelled as independent random oracles in the sense made precise in §3.3. Let $\mathsf{id}_1, \mathsf{id}_2$ be fixed public identifiers.
+
+· $\mathsf{Comb}.\mathsf{KG}$: sample $(pk_1, sk_1) \leftarrow KG_1$, $(pk_2, sk_2) \leftarrow KG_2$, $k_{\mathrm{rej}} \leftarrow \{0,1\}^{2\lambda}$; return $pk = (\mathsf{id}_1, \mathsf{id}_2, pk_1, pk_2)$, $sk = (sk_1, sk_2, k_{\mathrm{rej}})$.
+· $\mathsf{Comb}.\mathsf{Enc}(pk)$: sample $(c_1, K_1) \leftarrow Enc_1(pk_1)$, $(c_2, K_2) \leftarrow Enc_2(pk_2)$, $\mathsf{salt} \leftarrow \{0,1\}^{128}$; compute $\tau$ per §3.2; compute $K = \mathsf{KDF}(K_1 \| K_2 \| \tau)$; return $(c, K)$ with $c = (\mathsf{id}_1, \mathsf{id}_2, c_1, c_2, \mathsf{salt})$.
+· $\mathsf{Comb}.\mathsf{Dec}(sk, c)$: parse $c$; run a framing predicate $\mathsf{Fr}(pk, c)$ that checks the identifiers and the byte lengths of $c_1, c_2, \mathsf{salt}$. If framing fails, return $\bar{K}_{\mathrm{fr}} = \mathsf{KDF}(k_{\mathrm{rej}} \| c)$. Otherwise compute $\hat{K}_1 = Dec_1(sk_1, c_1)$, $\hat{K}_2 = Dec_2(sk_2, c_2)$, recompute $\tau$, return $K = \mathsf{KDF}(\hat{K}_1 \| \hat{K}_2 \| \tau)$.
+
+We refer to this as the single-hash KDF combiner. Two design points distinguish it from the standard split-key PRF template: (i) the outer key derivation is a single hash invocation on the concatenation of the two component keys and the transcript, not an XOR of two independent PRFs; (ii) the transcript hash and the KDF are both modelled as random oracles.
+
+The single-hash form was adopted because the XOR-of-PRFs construction of the standard split-key PRF template requires, for binding, a collision-resistance property on the outer key derivation under adversarially-chosen keys — a property not implied by PRF security. When the adversary runs $Enc_1$ and $Enc_2$ itself, it knows $K_1, K_2, K_1', K_2'$; PRF security gives zero guarantee against such an adversary finding $(\tau, K_1, K_2) \neq (\tau', K_1', K_2')$ with $\mathsf{PRF}_1(K_1,\tau) \oplus \mathsf{PRF}_2(K_2,\tau) = \mathsf{PRF}_1(K_1',\tau') \oplus \mathsf{PRF}_2(K_2',\tau')$. The single-hash form in the random-oracle model delivers the same IND-CCA property as the XOR form (the split-key PRF theorem of Alagic, Bajaj, and Kocoglu applies to both in the ROM) while additionally delivering binding with only the collision-freeness properties of the random oracle itself.
+
+3.2 Two transcript regimes
+
+Regime (A) — bound transcript. $\tau = \mathsf{H}(\mathsf{id}_1 \| \mathsf{id}_2 \| pk_1 \| pk_2 \| c_1 \| c_2 \| \mathsf{salt})$.
+
+Regime (B) — C2PRI-omitted transcript. $\tau = \mathsf{H}(\mathsf{id}_1 \| \mathsf{id}_2 \| pk_1 \| pk_2 \| c_1 \| \mathsf{salt})$, with $c_2$ absent. The ciphertext on the wire is unchanged: $c_2$ remains transmitted because $Dec_2$ requires it.
+
+The distinction is important. Regime (A) uses the HQC ciphertext in the transcript and therefore obtains binding from the transcript hash. Regime (B) removes $c_2$ from the transcript and therefore loses this source of binding; the binding of the combined KEM then rests entirely on the binding of the HQC component. This is the case in which the analysis is substantive, and it is the case in which the choice between pre-modification and deployed HQC becomes visible.
+
+3.3 Random oracle model
+
+We model $\mathsf{H}$ and $\mathsf{KDF}$ as independent random oracles accessible to all parties. The adversary in the binding games is given oracle access to both. When the adversary in the HON game runs $Enc_1$ and $Enc_2$ itself, it obtains $(c_1, K_1)$ and $(c_2, K_2)$ and can query $\mathsf{KDF}$ on any input. The random-oracle model is what allows us to argue that distinct KDF inputs yield distinct outputs with high probability even when the adversary knows the inputs. The standard-model alternative would require collision resistance of $\mathsf{KDF}$ under adversarially chosen keys, a stronger and less natural assumption; we do not pursue it. The IND-CCA property of the combined KEM is imported from the split-key PRF theorem in the ROM; no QROM extension of the C2PRI argument is claimed.
+
+---
+
+4. Binding in regime (A): $c_2$ in the transcript
+
+Theorem 4.1. In regime (A), for any $\mathrm{X} \in \{\mathrm{HON}, \mathrm{LEAK}\}$,
+
+\mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}CT}}_{\mathsf{Comb}, \mathcal{A}}(\lambda) \le \frac{q_H^2}{2^{2\lambda}} + \frac{q_K^2}{2^{\ell}},
+
+where $q_H$ and $q_K$ are the numbers of $\mathsf{H}$ and $\mathsf{KDF}$ queries made by $\mathcal{A}$. No property of the deployed HQC is used.
+
+Proof sketch. Let $c \neq c'$ be submitted. Since $\tau$ in regime (A) includes all variable content of $c$ except $\mathsf{id}_1, \mathsf{id}_2$, either $\tau \neq \tau'$ (the generic case) or $\mathsf{H}$ has a collision on distinct inputs. On $\tau \neq \tau'$, the KDF inputs $K_1 \| K_2 \| \tau$ and $K_1' \| K_2' \| \tau'$ are distinct regardless of the values $K_1, K_1', K_2, K_2'$ — they differ in the final segment. Two distinct KDF queries collide with probability $2^{-\ell}$ per pair; over $q_K$ queries the union bound gives $q_K^2 / 2^{\ell}$. On $\tau = \tau'$, $\mathsf{H}$ has collided; the probability is $q_H^2 / 2^{2\lambda}$. $\square$
+
+Theorem 4.2. In regime (A), for any $\mathrm{X} \in \{\mathrm{HON}, \mathrm{LEAK}\}$,
+
+\mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}PK}}_{\mathsf{Comb}, \mathcal{A}}(\lambda) \le \frac{q_H^2}{2^{2\lambda}} + \frac{q_K^2}{2^{\ell}}.
+
+No property of the deployed HQC is used.
+
+Proof sketch. The adversary outputs $(pk^\star, sk^\star, c)$ with $pk^\star \neq pk$ and $(pk^\star, sk^\star) \in \mathsf{Supp}(KG)$. If $\mathsf{id}_1^\star \neq \mathsf{id}_1$ or $\mathsf{id}_2^\star \neq \mathsf{id}_2$, the framing predicate fails for one of the two keys, so $Dec(sk, c) \neq Dec(sk^\star, c)$ by the KDF argument below. Hence assume $\mathsf{id}_i = \mathsf{id}_i^\star$ for $i \in \{1,2\}$. Then $pk^\star \neq pk$ implies $pk_1^\star \neq pk_1$ or $pk_2^\star \neq pk_2$, and since both public keys appear in $\tau$, the transcripts $\tau$ and $\tau^\star$ differ. The KDF argument yields the bound. $\square$
+
+Remark 4.3. Theorems 4.1 and 4.2 are the complete and correct statement of the binding of regime (A), and they are consequences of collision resistance of $\mathsf{H}$ and the random-oracle property of $\mathsf{KDF}$. The research content of the deployed HQC's binding is not exercised here. This is a feature of regime (A) that should be stated plainly: the choice of HQC in regime (A) is a choice of an IND-CCA component, not a choice of a binding-hardened component. Regime (B) is where the choice matters.
+
+---
+
+5. Binding in regime (B): $c_2$ omitted
+
+Theorem 5.1. In regime (B), for any $\mathrm{X} \in \{\mathrm{HON}, \mathrm{LEAK}\}$,
+
+\mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}CT}}_{\mathsf{Comb}, \mathcal{A}}(\lambda) \le \frac{q_H^2}{2^{2\lambda}} + \frac{q_K^2}{2^{\ell}} + \mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}CT}}_{\mathrm{HQC}, \mathcal{A}'}(\lambda) + \mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}CT}}_{\mathrm{ML\text{-}KEM}, \mathcal{A}''}(\lambda),
+
+where $\mathcal{A}', \mathcal{A}''$ are reductions that simulate the random oracles for $\mathcal{A}$.
+
+Proof sketch. Let $c \neq c'$ be submitted by $\mathcal{A}$. Write $c = (\mathsf{id}_1, \mathsf{id}_2, c_1, c_2, \mathsf{salt})$ and $c'$ analogously.
+
+Case 1. $\tau \neq \tau'$. The KDF inputs differ in the final segment; the KDF collision bound $q_K^2 / 2^{\ell}$ applies. $\mathsf{H}$ collisions are bounded by $q_H^2 / 2^{2\lambda}$.
+
+Case 2. $\tau = \tau'$. Since $\tau$ in regime (B) includes $c_1$, we have $c_1 = c_1'$; since it includes $pk_1, pk_2, \mathsf{id}_1, \mathsf{id}_2, \mathsf{salt}$, these are also equal. Therefore $c \neq c'$ forces $c_2 \neq c_2'$. Now suppose $Dec(sk, c) = Dec(sk, c')$, i.e.,
+
+\mathsf{KDF}(\hat{K}_1 \| \hat{K}_2 \| \tau) = \mathsf{KDF}(\hat{K}_1' \| \hat{K}_2' \| \tau).
+
+Since $c_1 = c_1'$, either $\hat{K}_1 = \hat{K}_1'$ or the two decapsulations of $c_1$ produce different values — the latter constitutes a collision in ML-KEM's binding. Condition on $\hat{K}_1 = \hat{K}_1'$; then $\hat{K}_2 = \hat{K}_2'$ is required for the KDF outputs to match (up to the KDF-collision bound). This is precisely an instance of the deployed HQC's unfiltered X-BIND-K-CT advantage, with reduction $\mathcal{A}'$ simulating the rest of the game. Symmetrically for ML-KEM. $\square$
+
+Remark 5.2 (tightness). The reduction is tight in the number of ciphertexts the adversary submits: the advantages of $\mathcal{A}'$ and $\mathcal{A}''$ are exactly the advantages the adversary would obtain in the corresponding standalone games, with no multiplicative loss. The only quantitative additions are the random-oracle collision terms, which are negligible for $\ell, \lambda \ge 256$ and polynomially many queries. This addresses the tightness question: the reduction from the combined binding to the component binding is tight, and the combined binding is therefore reduced to the component binding without super-polynomial loss.
+
+Remark 5.3. The deployed HQC's advantage appears in Theorem 5.1 with the unfiltered notion. Precisely because the definition excludes no rejection path, the term $\mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}CT}}_{\mathrm{HQC}}$ captures the rejection-path collisions that motivated the modification. A filtered definition would remove these collisions from the adversary's reach and would fail to distinguish pre-modification from deployed HQC. This is the reason the unfiltered definition is used throughout.
+
+Remark 5.4. The analogous X-BIND-K-PK statement in regime (B) is more delicate because in the K-PK game the adversary's $pk^\star$ differs from $pk$, and hence the transcripts $\tau, \tau^\star$ differ in $pk_1$ or $pk_2$ even with $c_2$ omitted. Consequently, the K-PK analysis does not require HQC-specific binding in regime (B) either: it reduces to collision resistance of $\mathsf{H}$ and to the random-oracle property of $\mathsf{KDF}$, exactly as in Theorem 4.2. The dependence on the deployed HQC's binding is confined to X-BIND-K-CT in regime (B).
+
+---
+
+6. Binding of the deployed HQC
+
+The remaining question is the deployed HQC's unfiltered X-BIND-K-CT advantage. The combiner analysis has reduced the research problem to this quantity; the analysis of the combiner is therefore complete, and the present section addresses the reduction's target.
+
+We do not import a binding result from an external analysis of a modified transform. The reason is methodological: the deployed specification of 12 October 2026 inherits from the August 2025 revision a set of changes to the Fujisaki–Okamoto transform whose relationship to the modified transform analysed by Krämer, Struck, and Weishäupl must be established, not assumed. The August 2025 change derived the shared secret from $\mathsf{G}(\mathsf{H}(ek) \| m \| \mathsf{salt})$ and made the re-encryption deterministic; the deployed 2026 specification should be checked against these derivations. The proof template below is stated in terms of the deployed specification's actual steps, with the verification against the specification text as part of the obligation.
+
+6.1 Structure of the deployed decapsulation
+
+Let $c = (c_{\mathrm{PKE}}, \mathsf{salt})$ be an HQC ciphertext with $c_{\mathrm{PKE}} \in \mathbb{F}_2^n$ and $\mathsf{salt} \in \{0,1\}^{128}$. Decapsulation of $c$ under $sk = \mathrm{seed}_{\mathrm{KEM}}$ proceeds as:
+
+1. Expand $\mathrm{seed}_{\mathrm{KEM}}$ to recover the decoder input $(x, y)$ and the PKE secret key.
+2. Decode $c_{\mathrm{PKE}}$ to obtain a candidate message $m'$ and a candidate error vector $e'$.
+3. Compute $c_{\mathrm{PKE}}^\star = \mathsf{Enc}_{\mathrm{PKE}}(ek, m'; e')$ and $c^\star = (c_{\mathrm{PKE}}^\star, \mathsf{salt})$.
+4. Compute $\theta = \mathsf{G}(\mathsf{H}(ek) \| m' \| \mathsf{salt})$ and $K = \mathsf{KDF}(\theta \| c)$ or the specification's exact derivation. If $c = c^\star$, return $K$; if $c \neq c^\star$, return the implicit-rejection value $\bar{K} = \mathsf{KDF}(\theta \| c)$ under the derivation specified in the deployed text.
+
+Two conditions matter for binding:
+
+(B1) Deterministic re-encryption. $\mathsf{Enc}_{\mathrm{PKE}}(ek, m'; e')$ is a deterministic function of $(ek, m', e')$. Under the deployed specification this is satisfied: the PKE is a code-based scheme whose encryption is deterministic given the error vector.
+
+(B2) Rejection-value dependence on the full ciphertext. The value $\bar{K}$ returned on rejection must depend on $c$ in a way that distinguishes distinct $c, c'$. If $\bar{K}$ is a function only of $(\mathsf{H}(ek), m', \mathsf{salt})$, then two distinct ciphertexts that decode to the same $(m', \mathsf{salt})$ will both return the same $\bar{K}$; the $c_{\mathrm{PKE}}$ disagreement between them is invisible in the output. If $\bar{K}$ is a function of $(\mathsf{H}(ek), m', \mathsf{salt}, c)$ — for example, if the specification uses $\bar{K} = \mathsf{KDF}(\theta \| c)$ — then distinct $c, c'$ yield distinct $\bar{K}, \bar{K}'$ except with random-oracle probability.
+
+The August 2025 change was intended to strengthen the FO transform in ways that address (B2); the deployed specification should be inspected to confirm this. Under (B1) and (B2), the following theorem holds.
+
+6.2 Self-contained binding theorem
+
+Theorem 6.1. Assume the deployed HQC specification satisfies (B1) and (B2). Suppose $\mathsf{KDF}$ and $\mathsf{G}$ are modelled as independent random oracles. Then
+
+\mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}CT}}_{\mathrm{HQC}, \mathcal{A}}(\lambda) \le \frac{q_G^2}{2^{\ell}} + \frac{q_K^2}{2^{\ell}},
+
+where $q_G, q_K$ are the numbers of $\mathsf{G}$ and $\mathsf{KDF}$ queries made by $\mathcal{A}$.
+
+Proof sketch. Let $c \neq c'$ be submitted with $Dec(sk, c) = Dec(sk, c')$.
+
+Case 1: both reject. Then $\bar{K}(c) = \bar{K}(c')$. Write $\bar{K} = \mathsf{KDF}(\theta_c \| c)$, $\bar{K}' = \mathsf{KDF}(\theta_{c'} \| c')$. If $\theta_c \neq \theta_{c'}$ or $c \neq c'$, the KDF inputs differ, so KDF collision has probability $q_K^2 / 2^{\ell}$. If $\theta_c = \theta_{c'}$ and $c \neq c'$, both the $\mathsf{G}$-outputs collide (probability $q_G^2 / 2^{\ell}$) and $c \neq c'$ gives distinct KDF inputs; the KDF bound applies. Combining, either the $\mathsf{G}$ oracle or the KDF oracle has collided, both negligible.
+
+Case 2: both accept. Then $c = c^\star$ and $c' = (c')^\star$. Write $c = \mathsf{Enc}_{\mathrm{PKE}}(ek, m; e)$ with $m, e$ the decoded values. If $m = m'$ and $\mathsf{salt} = \mathsf{salt}'$, then by (B1) $c = c'$, contradicting $c \neq c'$. So either $m \neq m'$ or $\mathsf{salt} \neq \mathsf{salt}'$, hence $\theta \neq \theta'$ in the generic case, and the KDF inputs $(\theta \| c), (\theta' \| c')$ differ; the KDF bound applies.
+
+Case 3: one accepts, one rejects. Let $c$ accept (so $c = c^\star = \mathsf{Enc}_{\mathrm{PKE}}(ek, m; e)$, $\mathsf{salt}$ fixed) and $c'$ reject with decoded message $m'$, salt $\mathsf{salt}'$, and $\theta' = \mathsf{G}(\mathsf{H}(ek) \| m' \| \mathsf{salt}')$. Then $K = \mathsf{KDF}(\theta \| c)$ with $\theta = \mathsf{G}(\mathsf{H}(ek) \| m \| \mathsf{salt})$, and $\bar{K}' = \mathsf{KDF}(\theta' \| c')$. For $K = \bar{K}'$, either $\theta = \theta'$ and $c = c'$ (contradiction), or a KDF collision occurs. Since $c \neq c'$, the KDF inputs differ, and the KDF bound applies.
+
+The three cases exhaust the possibilities. $\square$
+
+Remark 6.2. Theorem 6.1 is conditional on (B2). If the deployed specification instead defines $\bar{K}$ as a function of $(\mathsf{H}(ek), m', \mathsf{salt})$ alone, without $c$, then Case 3 does not close: an accepting ciphertext $c = (c_{\mathrm{PKE}}, \mathsf{salt})$ with decoded $(m, e)$ and a rejecting ciphertext $c' = (c_{\mathrm{PKE}}', \mathsf{salt})$ with $c_{\mathrm{PKE}}' \neq c_{\mathrm{PKE}}$ but decoded $(m, e)$ — i.e., $c'$ differs from $c^\star$ only in the PKE portion but decodes to the same message — would return the same $\theta$ and hence the same KDF output. This is precisely the pre-modification failure. The verification that (B2) holds is the substantive content of the deployed HQC's binding.
+
+6.3 Verification obligation
+
+The verification that (B2) holds for the 12 October 2026 specification is not a matter of importing a theorem from an external analysis. It is a matter of reading the specification's decapsulation routine and confirming that the rejection value's derivation includes the full ciphertext, or an equivalent quantity that distinguishes distinct ciphertexts. The August 2025 revision was the point at which the relevant change to the derivation was introduced; whether the 12 October 2026 specification inherits it in full is what must be established. The proof template above closes under (B1) and (B2); the identification of (B2) as a property of the deployed specification is the remaining step.
+
+---
+
+7. What is proved, what is assumed, what is open
+
+Proved.
+
+· Theorem 4.1 (regime (A), X-BIND-K-CT): binding of the combined KEM under collision resistance of $\mathsf{H}$ and the random-oracle property of $\mathsf{KDF}$, in the ROM. Independent of HQC-specific binding.
+· Theorem 4.2 (regime (A), X-BIND-K-PK): analogous, with the same dependence.
+· Theorem 5.1 (regime (B), X-BIND-K-CT): tight reduction to the unfiltered X-BIND-K-CT of the deployed HQC and of ML-KEM, plus random-oracle collision terms.
+· Theorem 6.1 (deployed HQC, X-BIND-K-CT): conditional on (B1) and (B2).
+
+Assumed.
+
+· The random-oracle model for $\mathsf{H}$, $\mathsf{KDF}$, and (in §6) $\mathsf{G}$.
+· The collision-freeness properties of random oracles, taken as axioms rather than derived from a computational hash function assumption.
+· The IND-CCA security of the components, imported from the standardisation analyses, not re-proved.
+· Conditions (B1) and (B2) on the deployed HQC specification.
+
+Open.
+
+· The identification of (B2) as a property of the 12 October 2026 specification. This is a specification-reading obligation, discharged by inspecting the decapsulation routine, not by a new mathematical theorem.
+· The relationship between the deployed specification and the modified transform analysed by Krämer, Struck, and Weishäupl. If the deployed specification is at least as strong as the analysed modified transform under (B1) and (B2), the analysis is inherited; if not, the analysis in §6 supplies a self-contained alternative.
+· The QROM extension of the IND-CCA argument. The C2PRI argument of Alagic, Bajaj, and Kocoglu is stated for classical adversaries in the relevant source; the combined IND-CCA result is a classical-model statement. No QROM extension is claimed here.
+· The concrete compute benefit of the C2PRI omission. This is an empirical measurement, not a theorem.
+
+---
+
+8. Mechanisation and empirical scoping
+
+The theoretical results of §§4–6 are stated as reductions, not as mechanically verified theorems. The boundary is as follows.
+
+Mechanisation is not aimed at Invariant-style tautologies. A formulation in which $\mathsf{Valid}_i$ is defined as $c_i = c_i^\star$ and an "invariant" then asserts $\mathsf{Valid}_i \Rightarrow c_i = c_i^\star$ is a definitional restatement, not a theorem. The CVE-2026-10097 class of flaw lives in the implementation of the re-encryption comparison, not in the specification, and mechanising the specification alone does not detect it. The mechanisation, when pursued, targets the following:
+
+· The reductions in Theorems 5.1 and 6.1. These are non-trivial and involve game-hops across the combiner, the random oracles, and the component KEMs.
+· A byte-mutation sweep over every byte of every ciphertext position, salt included, comparing the combiner's output under the deployed implementation to the specification. This detects partial-comparison flaws empirically and localises them.
+· An equivalence or constant-time check on the comparison routine itself, in the style of Jasmin-extracted or EasyCrypt-verified constant-time comparisons.
+
+The implementations of the deployed HQC and ML-KEM are taken as objects of verification for their KEM-specific internal correctness, not for the combiner's binding. The combiner's binding is a specification-level property, established by the theorems and by the mechanisation of the reductions.
+
+Empirical measurement of the C2PRI benefit precedes commitment to regime (B). The compute saving of regime (B) relative to regime (A) is the avoided hashing of $c_2$ (8,978 bytes for HQC-3, 14,421 bytes for HQC-5 at the two lower parameter sets). Whether this saving is material depends on the ratio of SHA-3 throughput to HQC's own encaps/decaps cost on the target platform, which must be measured rather than estimated. If the saving is small relative to the HQC encaps/decaps cost, regime (B) is not worth the additional binding obligation and the analysis of regime (A) is the operative result. The measurement is a prerequisite, not a conclusion.
+
+The seeded-flaw benchmark is exploratory. A benchmark with ten to fifteen planted flaws across two artifact classes yields recall point estimates with wide binomial confidence intervals (Wilson intervals of roughly $\pm 20$–$35$ percentage points per class at five to eight flaws per class). Such a benchmark is informative for feasibility — does a class of analysis tools detect a class of flaws at all — but not for a quantitative claim about detection rates. The seeded flaws should include the subtle definitional and proof-level issues encountered in the theoretical analysis — the filtered-versus-unfiltered distinction, the tautological-invariant pattern, the missing-key-collision pattern in an XOR-of-PRFs construction — because these are the flaws that distinguish the theoretical content of the work from surface features. A quantitative benchmark with a larger sample belongs in a separate empirical effort.
+
+The failure-oracle risk is side-channel, not algorithmic. At the deployed DFR (bounded by $2^{-128}$), an adversary cannot craft honest-looking failing ciphertexts at a rate that informs a reaction attack against the algorithmic decapsulation; the reaction attack against the decapsulation is a side-channel concern, not a threat to the algorithmic binding. The scoping of side-channel evaluation as a separate deliverable reflects this.
+
+Seed-only private keys are a design choice for MAL-BIND. Expanded private keys may embed a public-key copy that disagrees with the seed-derived public key; the binding notions of this work assume seed-only private keys, which the deployed 2026 specification permits. Whether a normative requirement to use seed-only keys is imposed is a matter outside the present analysis; the binding statements are stated for seed-only keys and the extension to expanded keys is not made.
+
+---
+
+9. Conclusion
+
+The binding of the deployed HQC when combined with ML-KEM under a split-key PRF template is a property whose analysis separates cleanly into two regimes. In the regime in which the HQC ciphertext is included in the transcript hash, binding follows from collision resistance of the hash and the random-oracle property of the KDF; no property of the deployed HQC enters. This is not a weakness of the analysis but a consequence of the transcript's coverage: the binding of the combined KEM is provided by the combiner's algebra, and the deployed HQC's role is to provide IND-CCA.
+
+The substantive regime is the one in which the HQC ciphertext is omitted from the transcript under ciphertext second-preimage resistance. Here the analysis reduces tightly to the unfiltered X-BIND-K-CT of the deployed HQC, and the deployed HQC's binding becomes the operative quantity. The proof template for this quantity is stated in terms of the specification's actual decapsulation steps, and it closes under a determinism condition on the re-encryption and a full-ciphertext-dependence condition on the implicit-rejection value. The former is standard for the deployed PKE; the latter is the point at which the pre-modification failure is located and the deployed specification's modification is directed. The identification of the latter as a property of the 12 October 2026 specification is a reading obligation, not a new mathematical theorem.
+
+We have not imported an HQC* binding result from an external analysis of a modified transform. The deployed specification's relationship to that transform should be established by inspection, and the proof template in §6 supplies a self-contained analysis that does not depend on the import. Where the deployed specification satisfies the template's conditions, the binding holds and the combiner's binding follows from Theorem 5.1. Where it does not, the failure is localisable to a specific derivation step in the decapsulation routine, and the remedy is at the specification level rather than at the combiner's algebraic level.
+
+The unfiltered form of the binding notions is essential to this analysis. A filtered form would remove the rejection path from the adversary's reach and would fail to distinguish the pre-modification HQC from the deployed one. The choice of the unfiltered form is a methodological commitment: it is the form under which the modification has content, and it is the form under which the binding of the combiner reduces to a quantity that the deployed specification can be checked against.
+
+We have been precise about the boundary between proved, assumed, and open claims. Theorems 4.1, 4.2, and 5.1 are proved in the ROM and are complete statements of their respective results. Theorem 6.1 is conditional on two specification properties, one of which — the full-ciphertext dependence of the implicit-rejection value — is the substantive reading obligation. The QROM extension of the IND-CCA component is not claimed. The mechanisation work is scoped to the reductions and to byte-level implementation checks, not to tautological formulations of the validation predicate. The empirical work is scoped to the C2PRI saving measurement, which is a prerequisite for the regime choice, and to an exploratory benchmark that does not support quantitative detection-rate claims. The failure-oracle risk is recognised as a side-channel concern rather than an algorithmic threat at the deployed DFR. These scoping decisions are as much part of the theoretical contribution as the theorems themselves: the combiner's binding is an algebraic fact, and the deployed HQC's binding is a specification property that must be read, not assumed.
+
+Appendices
+
+Appendix A: Detailed Proofs of Theorems 4.1, 4.2, and 5.1
+
+Throughout, games are defined relative to an adversary $\mathcal{A}$ that is given oracle access to $\mathsf{H} : \{0,1\}^* \to \{0,1\}^{2\lambda}$ and $\mathsf{KDF} : \{0,1\}^* \to \{0,1\}^{\ell}$ in the random-oracle model. We write $q_H$ and $q_K$ for the number of queries $\mathcal{A}$ makes to $\mathsf{H}$ and to $\mathsf{KDF}$ respectively, and we let $\mathcal{E}_{\mathsf{H}}$ and $\mathcal{E}_{\mathsf{KDF}}$ denote the events that the respective oracle has been queried on two distinct inputs with equal output.
+
+A.1 Random-oracle collision bounds
+
+The following standard bound is used without further proof.
+
+Lemma A.1. For a random oracle $\mathcal{O} : \{0,1\}^* \to \{0,1\}^{L}$ queried at most $q$ times on inputs of bounded length,
+
+\Pr[\mathcal{E}_{\mathcal{O}}] \le \frac{q(q-1)}{2} \cdot 2^{-L}.
+
+We apply the lemma with $L = 2\lambda$ for $\mathsf{H}$ and $L = \ell$ for $\mathsf{KDF}$. When the adversary additionally runs $\mathsf{Enc}_1$ and $\mathsf{Enc}_2$, it obtains honestly sampled keys $K_1, K_2$; the random-oracle bound still applies, since the oracle is queried on adaptively chosen inputs regardless of the adversary's knowledge.
+
+A.2 Proof of Theorem 4.1
+
+Theorem 4.1 (restated). In regime (A),
+
+\mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}CT}}_{\mathsf{Comb}, \mathcal{A}}(\lambda) \le \Pr[\mathcal{E}_{\mathsf{H}}] + \Pr[\mathcal{E}_{\mathsf{KDF}}].
+
+Proof. Consider the game $\mathbf{G}_0$ in which $\mathcal{A}$ receives $\mathrm{inp}_{\mathrm{X}}$, returns $(c, c')$ with $c \neq c'$, and wins if $\mathsf{Comb}.\mathsf{Dec}(sk, c) = \mathsf{Comb}.\mathsf{Dec}(sk, c')$. We construct a sequence of game hops.
+
+Game $\mathbf{G}_1$: replace $\mathsf{H}$ and $\mathsf{KDF}$ by lazy random-oracle sampling and abort on collision. On any collision query to $\mathsf{H}$ or $\mathsf{KDF}$, the game aborts. By Lemma A.1 and a union bound,
+
+\Pr[\mathbf{G}_0 \wedge \neg\mathbf{G}_1] \le \Pr[\mathcal{E}_{\mathsf{H}}] + \Pr[\mathcal{E}_{\mathsf{KDF}}].
+
+Game $\mathbf{G}_2$: show that $\mathbf{G}_1$ wins with zero probability. In $\mathbf{G}_1$, suppose $\mathcal{A}$ returns $c \neq c'$ with $c = (\mathsf{id}_1, \mathsf{id}_2, c_1, c_2, \mathsf{salt})$, $c' = (\mathsf{id}_1', \mathsf{id}_2', c_1', c_2', \mathsf{salt}')$. Write $\tau = \mathsf{H}(\mathsf{id}_1 \| \mathsf{id}_2 \| pk_1 \| pk_2 \| c_1 \| c_2 \| \mathsf{salt})$ and $\tau'$ analogously.
+
+Case 1: $\tau \neq \tau'$. Then the KDF inputs $K_1 \| K_2 \| \tau$ and $K_1' \| K_2' \| \tau'$ are distinct regardless of the values $K_i, K_i'$: they differ in their final $2\lambda$-bit segment. Since $\mathsf{KDF}$ is a random oracle and no collision has occurred in $\mathbf{G}_1$, the outputs differ. So $\mathsf{Comb}.\mathsf{Dec}(sk, c) \neq \mathsf{Comb}.\mathsf{Dec}(sk, c')$.
+
+Case 2: $\tau = \tau'$. By $\mathsf{H}$'s collision-freeness in $\mathbf{G}_1$, the inputs to $\mathsf{H}$ are equal. Since $\mathsf{id}_i = \mathsf{id}_i'$ for $i \in \{1,2\}$ are fixed in $pk$, this gives $c_1 \| c_2 \| \mathsf{salt} = c_1' \| c_2' \| \mathsf{salt}'$, hence $c = c'$, contradicting $c \neq c'$. So Case 2 is impossible in $\mathbf{G}_1$.
+
+Combining,
+
+\Pr[\mathbf{G}_0] \le \Pr[\mathcal{E}_{\mathsf{H}}] + \Pr[\mathcal{E}_{\mathsf{KDF}}]. \qquad\square
+
+A.3 Proof of Theorem 4.2
+
+Theorem 4.2 (restated). In regime (A),
+
+\mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}PK}}_{\mathsf{Comb}, \mathcal{A}}(\lambda) \le \Pr[\mathcal{E}_{\mathsf{H}}] + \Pr[\mathcal{E}_{\mathsf{KDF}}].
+
+Proof. Let $\mathbf{G}_0$ be the game in which $\mathcal{A}$ outputs $(pk^\star, sk^\star, c)$ with $pk^\star \neq pk$ and $(pk^\star, sk^\star) \in \mathsf{Supp}(\mathsf{Comb}.\mathsf{KG})$, and wins if $\mathsf{Comb}.\mathsf{Dec}(sk, c) = \mathsf{Comb}.\mathsf{Dec}(sk^\star, c)$.
+
+Write $pk = (\mathsf{id}_1, \mathsf{id}_2, pk_1, pk_2)$, $pk^\star = (\mathsf{id}_1^\star, \mathsf{id}_2^\star, pk_1^\star, pk_2^\star)$, and $c = (\mathsf{id}_1^c, \mathsf{id}_2^c, c_1, c_2, \mathsf{salt})$.
+
+Game $\mathbf{G}_1$: abort on random-oracle collision. As in Theorem 4.1, $\Pr[\mathbf{G}_0 \wedge \neg\mathbf{G}_1] \le \Pr[\mathcal{E}_{\mathsf{H}}] + \Pr[\mathcal{E}_{\mathsf{KDF}}]$.
+
+Game $\mathbf{G}_2$: show that $\mathbf{G}_1$ wins with zero probability. In $\mathbf{G}_1$, suppose $\mathsf{Comb}.\mathsf{Dec}(sk, c) = \mathsf{Comb}.\mathsf{Dec}(sk^\star, c)$.
+
+Case 1: $\mathsf{id}_1^c \neq \mathsf{id}_1$ or $\mathsf{id}_2^c \neq \mathsf{id}_2$. Then the framing predicate $\mathsf{Fr}(pk, c)$ fails, so $\mathsf{Comb}.\mathsf{Dec}(sk, c) = \mathsf{KDF}(k_{\mathrm{rej}} \| c)$. Similarly, if $\mathsf{id}_1^c \neq \mathsf{id}_1^\star$ or $\mathsf{id}_2^c \neq \mathsf{id}_2^\star$, then $\mathsf{Comb}.\mathsf{Dec}(sk^\star, c) = \mathsf{KDF}(k_{\mathrm{rej}}^\star \| c)$. Since $\mathsf{id}_1, \mathsf{id}_2$ are fixed per $pk$ and $pk^\star \neq pk$, at most one of the two framings can succeed on $c$. So the two sides use distinct KDF inputs — one is $\mathsf{KDF}(k_{\mathrm{rej}} \| c)$ or $\mathsf{KDF}(k_{\mathrm{rej}}^\star \| c)$, the other is $\mathsf{KDF}(K_1 \| K_2 \| \tau)$ — and by $\mathsf{KDF}$'s collision-freeness the outputs differ. Contradiction.
+
+Case 2: $\mathsf{id}_1^c = \mathsf{id}_1 = \mathsf{id}_1^\star$, $\mathsf{id}_2^c = \mathsf{id}_2 = \mathsf{id}_2^\star$. Then $pk^\star \neq pk$ implies $pk_1^\star \neq pk_1$ or $pk_2^\star \neq pk_2$. Write $\tau = \mathsf{H}(\mathsf{id}_1 \| \mathsf{id}_2 \| pk_1 \| pk_2 \| c_1 \| c_2 \| \mathsf{salt})$, $\tau^\star = \mathsf{H}(\mathsf{id}_1 \| \mathsf{id}_2 \| pk_1^\star \| pk_2^\star \| c_1 \| c_2 \| \mathsf{salt})$. Since $pk_1 \| pk_2 \neq pk_1^\star \| pk_2^\star$ and $\mathsf{H}$ is collision-free in $\mathbf{G}_1$, $\tau \neq \tau^\star$. So the KDF inputs $K_1 \| K_2 \| \tau$ and $K_1^\star \| K_2^\star \| \tau^\star$ differ. By $\mathsf{KDF}$'s collision-freeness, outputs differ. Contradiction.
+
+Combining, $\Pr[\mathbf{G}_0] \le \Pr[\mathcal{E}_{\mathsf{H}}] + \Pr[\mathcal{E}_{\mathsf{KDF}}]$. $\square$
+
+A.4 Proof of Theorem 5.1
+
+Theorem 5.1 (restated). In regime (B),
+
+\mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}CT}}_{\mathsf{Comb}, \mathcal{A}}(\lambda) \le \Pr[\mathcal{E}_{\mathsf{H}}] + \Pr[\mathcal{E}_{\mathsf{KDF}}] + \mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}CT}}_{\mathrm{HQC}, \mathcal{A}'}(\lambda) + \mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}CT}}_{\mathrm{ML\text{-}KEM}, \mathcal{A}''}(\lambda),
+
+where $\mathcal{A}'$ and $\mathcal{A}''$ are reductions that simulate the random oracles for $\mathcal{A}$.
+
+Proof. Let $\mathbf{G}_0$ be the X-BIND-K-CT game for $\mathsf{Comb}$ in regime (B). We proceed by game hops.
+
+Game $\mathbf{G}_1$: abort on random-oracle collision. As before, $\Pr[\mathbf{G}_0 \wedge \neg\mathbf{G}_1] \le \Pr[\mathcal{E}_{\mathsf{H}}] + \Pr[\mathcal{E}_{\mathsf{KDF}}]$.
+
+Game $\mathbf{G}_2$: case split. In $\mathbf{G}_1$, suppose $\mathcal{A}$ returns $c \neq c'$ with $c = (\mathsf{id}_1, \mathsf{id}_2, c_1, c_2, \mathsf{salt})$, $c' = (\mathsf{id}_1, \mathsf{id}_2, c_1', c_2', \mathsf{salt}')$ and $\mathsf{Comb}.\mathsf{Dec}(sk, c) = \mathsf{Comb}.\mathsf{Dec}(sk, c')$.
+
+Case A: $c$ or $c'$ fails framing. If $c$ fails framing, $\mathsf{Comb}.\mathsf{Dec}(sk, c) = \mathsf{KDF}(k_{\mathrm{rej}} \| c)$. Since $\mathsf{id}_i$ are fixed and $c$ is well-formed in this case (framing failure here can only be due to length or identifier mismatch), and $c'$ must produce the same output, either $c'$ also fails framing with $c' = c$ (contradicting $c \neq c'$) or the KDF inputs differ. The random-oracle collision-freeness of $\mathbf{G}_1$ excludes the latter. So Case A contributes zero.
+
+Case B: both $c$ and $c'$ pass framing, and $\tau \neq \tau'$. The KDF inputs differ in their final segment, so collision-freeness of $\mathbf{G}_1$ gives $\mathsf{Comb}.\mathsf{Dec}(sk, c) \neq \mathsf{Comb}.\mathsf{Dec}(sk, c')$. Case B contributes zero.
+
+Case C: both pass framing, and $\tau = \tau'$. Since $\tau$ in regime (B) includes $c_1$ and $\mathsf{salt}$, we have $c_1 = c_1'$ and $\mathsf{salt} = \mathsf{salt}'$. Since $\tau = \tau'$ and $\mathsf{H}$ is collision-free in $\mathbf{G}_1$, the $\mathsf{H}$-inputs are equal. So $c_1 \| \mathsf{salt} = c_1' \| \mathsf{salt}'$, consistent with $c_1 = c_1'$, $\mathsf{salt} = \mathsf{salt}'$. Combined with $c \neq c'$, this forces $c_2 \neq c_2'$.
+
+In Case C, write $\hat{K}_1 = \mathsf{Dec}_1(sk_1, c_1)$, $\hat{K}_1' = \mathsf{Dec}_1(sk_1, c_1') = \hat{K}_1$ (since $c_1 = c_1'$), and $\hat{K}_2 = \mathsf{Dec}_2(sk_2, c_2)$, $\hat{K}_2' = \mathsf{Dec}_2(sk_2, c_2')$. The winning condition is
+
+\mathsf{KDF}(\hat{K}_1 \| \hat{K}_2 \| \tau) = \mathsf{KDF}(\hat{K}_1 \| \hat{K}_2' \| \tau).
+
+Since the first segment $\hat{K}_1$ and the final segment $\tau$ are equal, the KDF inputs differ only if $\hat{K}_2 \neq \hat{K}_2'$. Collision-freeness of $\mathbf{G}_1$ then gives $\hat{K}_2 = \hat{K}_2'$. So the winning condition in Case C is exactly the condition that $c_2 \neq c_2'$ with $\mathsf{Dec}_2(sk_2, c_2) = \mathsf{Dec}_2(sk_2, c_2')$ — i.e., an instance of the unfiltered X-BIND-K-CT winning condition for the deployed HQC.
+
+Reduction. We construct $\mathcal{A}'$ against the deployed HQC's X-BIND-K-CT game as follows. $\mathcal{A}'$ receives $pk_{\mathrm{HQC}}$ from its challenger, samples $(pk_1, sk_1) \leftarrow KG_1$, embeds $pk_2 = pk_{\mathrm{HQC}}$, defines $pk = (\mathsf{id}_1, \mathsf{id}_2, pk_1, pk_{\mathrm{HQC}})$, and simulates the random oracles for $\mathcal{A}$. When $\mathcal{A}$ returns $(c, c')$, $\mathcal{A}'$ extracts $(c_2, c_2')$ from the two ciphertexts and returns them to its challenger. If $\mathcal{A}$ wins in Case C, $\mathcal{A}'$ wins. The simulation is perfect because the random oracles are independent and $\mathcal{A}'$ programs them identically.
+
+An analogous reduction $\mathcal{A}''$ handles the symmetric case in which $c_1 \neq c_1'$ contributes the binding failure.
+
+Combining.
+
+\Pr[\mathbf{G}_1 \text{ wins}] \le \mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}CT}}_{\mathrm{HQC}, \mathcal{A}'}(\lambda) + \mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}CT}}_{\mathrm{ML\text{-}KEM}, \mathcal{A}''}(\lambda),
+
+and hence $\Pr[\mathbf{G}_0 \text{ wins}] \le \Pr[\mathcal{E}_{\mathsf{H}}] + \Pr[\mathcal{E}_{\mathsf{KDF}}] + \mathsf{Adv}_{\mathrm{HQC}, \mathcal{A}'} + \mathsf{Adv}_{\mathrm{ML\text{-}KEM}, \mathcal{A}''}$. $\square$
+
+A.5 Tightness discussion
+
+The reduction in Theorem 5.1 is tight in the number of ciphertexts: each winning output of $\mathcal{A}$ in Case C corresponds to exactly one winning output of $\mathcal{A}'$ or $\mathcal{A}''$, with no multiplicative loss from hybrid arguments. The only quantitative additions are the random-oracle collision terms, which are functions of $q_H$ and $q_K$ but not of the advantage itself. A super-polynomial loss would arise only if the reduction required rewinding or re-programming of the random oracles in a manner that multiplied the adversary's advantage; no such step appears in the proof. This is the sense in which the reduction is tight.
+
+The tightness claim is conditional on the random-oracle model. In the standard model, the analogous reduction would require collision resistance of $\mathsf{H}$ and $\mathsf{KDF}$ under adversarially chosen inputs, and the loss would depend on the specific collision-resistance bounds of the instantiated primitives. The ROM is not a convenience here; it is what makes the tight reduction available.
+
+---
+
+Appendix B: Proof of Theorem 6.1 and the Specification Conditions (B1) and (B2)
+
+B.1 Formal statement of (B1) and (B2)
+
+Condition (B1) — deterministic re-encryption. For every $ek$ and every pair $(m, e)$ in the support of the PKE's message-and-error distribution, there is a unique ciphertext $c_{\mathrm{PKE}}^\star = \mathsf{Enc}_{\mathrm{PKE}}(ek, m; e)$. Equivalently, $\mathsf{Enc}_{\mathrm{PKE}}$ is a deterministic function of $(ek, m, e)$.
+
+Condition (B2) — full-ciphertext dependence of the implicit-rejection value. Let $\bar{K}(sk, c)$ denote the value returned by $\mathsf{Dec}_{\mathrm{HQC}}(sk, c)$ on rejection. There exists a function $\bar{K}^\star$ such that for all $c$,
+
+\bar{K}(sk, c) = \bar{K}^\star(\mathsf{H}(ek), m'(c), \mathsf{salt}(c), c),
+
+where $m'(c)$ is the decoded message and $\mathsf{salt}(c)$ the salt of $c$. In particular, $\bar{K}(sk, c) = \bar{K}(sk, c')$ implies either $c = c'$ or a collision in the hash or KDF underlying $\bar{K}^\star$.
+
+Conditions (B1) and (B2) are specification properties, not theorems. They must be read off the deployed HQC specification. We state them separately to make the dependence of Theorem 6.1 explicit.
+
+B.2 Proof of Theorem 6.1
+
+Theorem 6.1 (restated). Assume the deployed HQC satisfies (B1) and (B2). Under the random-oracle model for $\mathsf{G}$ and $\mathsf{KDF}$,
+
+\mathsf{Adv}^{\mathrm{X\text{-}BIND\text{-}K\text{-}CT}}_{\mathrm{HQC}, \mathcal{A}}(\lambda) \le \Pr[\mathcal{E}_{\mathsf{G}}] + \Pr[\mathcal{E}_{\mathsf{KDF}}].
+
+Proof. Let $\mathbf{G}_0$ be the unfiltered X-BIND-K-CT game for the deployed HQC. We hop as before.
+
+Game $\mathbf{G}_1$: abort on random-oracle collision. $\Pr[\mathbf{G}_0 \wedge \neg\mathbf{G}_1] \le \Pr[\mathcal{E}_{\mathsf{G}}] + \Pr[\mathcal{E}_{\mathsf{KDF}}]$.
+
+Case analysis in $\mathbf{G}_1$. Let $\mathcal{A}$ return $c \neq c'$ with $\mathsf{Dec}_{\mathrm{HQC}}(sk, c) = \mathsf{Dec}_{\mathrm{HQC}}(sk, c')$.
+
+Case 1: both accept. Then $c = c^\star = (c_{\mathrm{PKE}}^\star, \mathsf{salt})$ and $c' = (c')^\star = ((c')_{\mathrm{PKE}}^\star, \mathsf{salt}')$. Write $(m, e) = \mathsf{Decode}(sk, c_{\mathrm{PKE}})$, $(m', e') = \mathsf{Decode}(sk, c_{\mathrm{PKE}}')$. If $m = m'$ and $e = e'$ and $\mathsf{salt} = \mathsf{salt}'$, then by (B1) $c_{\mathrm{PKE}}^\star = (c')_{\mathrm{PKE}}^\star$ and hence $c = c'$, contradicting $c \neq c'$. So either $(m, e) \neq (m', e')$ or $\mathsf{salt} \neq \mathsf{salt}'$. In either case, the $\mathsf{G}$-inputs $(\mathsf{H}(ek) \| m \| \mathsf{salt})$ and $(\mathsf{H}(ek) \| m' \| \mathsf{salt}')$ differ, so by $\mathsf{G}$'s collision-freeness $\theta \neq \theta'$. The KDF inputs $\theta \| c$ and $\theta' \| c'$ differ (they differ in the first segment). By $\mathsf{KDF}$'s collision-freeness, outputs differ. Contradiction.
+
+Case 2: both reject. Then $\bar{K}(sk, c) = \bar{K}(sk, c')$. By (B2), either $c = c'$ (contradicting $c \neq c'$) or the KDF inputs underlying $\bar{K}^\star$ collide. The latter is bounded by $\Pr[\mathcal{E}_{\mathsf{KDF}}]$.
+
+Case 3: one accepts, one rejects. WLOG $c$ accepts and $c'$ rejects. Then $c = c^\star = (c_{\mathrm{PKE}}^\star, \mathsf{salt})$ with $c_{\mathrm{PKE}}^\star = \mathsf{Enc}_{\mathrm{PKE}}(ek, m; e)$. And $\bar{K}(sk, c') = \bar{K}^\star(\mathsf{H}(ek), m', \mathsf{salt}', c')$ where $m' = m'(c')$. The winning condition is
+
+\mathsf{KDF}(\theta \| c) = \bar{K}^\star(\mathsf{H}(ek), m', \mathsf{salt}', c'),
+
+where $\theta = \mathsf{G}(\mathsf{H}(ek) \| m \| \mathsf{salt})$. Consider sub-cases.
+
+Sub-case 3a: $\theta = \theta'$, $c = c'$. Contradicts $c \neq c'$.
+
+Sub-case 3b: $\theta = \theta'$, $c \neq c'$. Then the KDF inputs on the rejecting side include $c'$, and the KDF output matches only if the KDF inputs coincide. If $\theta = \theta'$ but $c \neq c'$, the KDF inputs $\theta \| c$ and $\theta' \| c'$ differ, so collision is bounded by $\Pr[\mathcal{E}_{\mathsf{KDF}}]$.
+
+Sub-case 3c: $\theta \neq \theta'$. Then the KDF inputs differ in the first segment, so collision is bounded by $\Pr[\mathcal{E}_{\mathsf{KDF}}]$.
+
+All cases are bounded by $\Pr[\mathcal{E}_{\mathsf{G}}] + \Pr[\mathcal{E}_{\mathsf{KDF}}]$. $\square$
+
+B.3 The role of (B2) in Case 3
+
+Case 3 is the case in which (B2) is essential. If the deployed specification instead defines $\bar{K}(sk, c) = \bar{K}^\dagger(\mathsf{H}(ek), m'(c), \mathsf{salt}(c))$ — that is, without $c$ in the third argument — then the sub-case structure changes. Specifically, consider $c$ accepting with decoded $(m, e)$ and $c'$ rejecting with decoded $m' = m$ and $\mathsf{salt}' = \mathsf{salt}$, where $c'$ differs from $c^\star$ only in the PKE portion: $c'_{\mathrm{PKE}} \neq c_{\mathrm{PKE}}^\star$ but $c'$ decodes to the same $(m, e)$. Then $\theta' = \mathsf{G}(\mathsf{H}(ek) \| m \| \mathsf{salt}) = \theta$, and if $\bar{K}^\dagger$ does not depend on $c'$, we have $\bar{K}(sk, c') = \mathsf{KDF}(\theta \| c')$. Now $c' \neq c$ so the KDF inputs differ; collision is bounded by $\Pr[\mathcal{E}_{\mathsf{KDF}}]$ only if the outer KDF is also full-ciphertext-dependent. If the deployed $\bar{K}^\dagger$ outputs $\mathsf{KDF}(\theta)$ (dropping $c'$ entirely), then $\bar{K}(sk, c') = \mathsf{KDF}(\theta) = \mathsf{KDF}(\theta \| c) = K$ since $\theta = \theta'$, and the winning condition holds with non-negligible probability.
+
+This is the pre-modification failure: two ciphertexts $c, c'$ that decode to the same $(m, \mathsf{salt})$ but differ in the PKE portion return the same key, regardless of whether the PKE portion agrees with the re-encrypted value. The August 2025 change was aimed at exactly this: making the implicit-rejection value depend on the full ciphertext, not just on the decoded message and salt. Whether the deployed 12 October 2026 specification inherits this in full is the content of (B2).
+
+B.4 Verification checklist for the deployed specification
+
+The following must be checked against the deployed text.
+
+1. Deterministic re-encryption. The deployed $\mathsf{Enc}_{\mathrm{PKE}}$ is deterministic given the decoded $(m, e)$ and the public key $ek$. (B1)
+2. Full-ciphertext dependence of $\bar{K}$. The deployed implicit-rejection value is derived from a quantity that includes the full ciphertext $c$, not only the decoded message and the salt. (B2)
+3. Salt inclusion. The salt is bound into $\theta$ and hence into both the true key and the rejection value.
+4. Public-key inclusion. The encapsulation key $\mathsf{H}(ek)$ appears in the $\mathsf{G}$-input on both the true and rejection paths.
+5. Consistency of the two paths. The true-key derivation and the implicit-rejection derivation differ only in a way that is negligible under collision resistance of the hash; if they coincide on the decoded $(m, \mathsf{salt})$, (B2) fails.
+
+Each of these is a reading obligation, not a mathematical one. The proof template closes under (B1) and (B2); the identification of these conditions as properties of the deployed specification is the remaining step.
+
+---
+
+Appendix C: Parameter Tables and Hash-Input Derivations
+
+C.1 Component parameters
+
+All values in bytes, taken from the NIST standards and the HQC specification of 12 October 2026.
+
+| Component | $|pk|$ | $|ct|$ | $|sk|$ (seed) |
+
+|---|---|---|---|
+
+| ML-KEM-768 | 1,184 | 1,088 | 64 |
+
+| ML-KEM-1024 | 1,568 | 1,568 | 64 |
+
+| HQC-1 | 2,241 | 4,433 | 32 |
+
+| HQC-3 | 4,514 | 8,978 | 32 |
+
+| HQC-5 | 7,237 | 14,421 | 32 |
+
+The seed-only private key sizes reflect the deployed 2026 specification's default. Expanded keys are legacy.
+
+C.2 Combiner parameters
+
+Identifiers: $|\mathsf{id}_1| = |\mathsf{id}_2| = 8$ bytes (OQS-style). Outer salt: $|\mathsf{salt}_{\mathrm{out}}| = 16$ bytes. Rejection key: $|k_{\mathrm{rej}}| = 32$ bytes.
+
+Combined public key: $|pk| = |\mathsf{id}_1| + |\mathsf{id}_2| + |pk_1| + |pk_2|$.
+
+Combined ciphertext on wire: $|c| = |\mathsf{id}_1| + |\mathsf{id}_2| + |c_1| + |c_2| + |\mathsf{salt}_{\mathrm{out}}|$.
+
+Regime (A) hash input: $|\mathsf{id}_1| + |\mathsf{id}_2| + |pk_1| + |pk_2| + |c_1| + |c_2| + |\mathsf{salt}_{\mathrm{out}}|$.
+
+Regime (B) hash input: same, minus $|c_2|$.
+
+C.3 Parameter-set derivations
+
+Level 3 (ML-KEM-768 + HQC-3).
+
+|pk| = 8 + 8 + 1{,}184 + 4{,}514 = 5{,}714.
+
+
+|c| = 8 + 8 + 1{,}088 + 8{,}978 + 16 = 10{,}098.
+
+
+\text{Regime (A) hash input} = 8 + 8 + 1{,}184 + 4{,}514 + 1{,}088 + 8{,}978 + 16 = 15{,}796.
+
+
+\text{Regime (B) hash input} = 15{,}796 - 8{,}978 = 6{,}818.
+
+Level 5 (ML-KEM-1024 + HQC-5).
+
+|pk| = 8 + 8 + 1{,}568 + 7{,}237 = 8{,}821.
+
+
+|c| = 8 + 8 + 1{,}568 + 14{,}421 + 16 = 16{,}021.
+
+
+\text{Regime (A)} = 8 + 8 + 1{,}568 + 7{,}237 + 1{,}568 + 14{,}421 + 16 = 24{,}826.
+
+
+\text{Regime (B)} = 24{,}826 - 14{,}421 = 10{,}405.
+
+Level 1 reference (ML-KEM-768 + HQC-1).
+
+|pk| = 8 + 8 + 1{,}184 + 2{,}241 = 3{,}441.
+
+
+|c| = 8 + 8 + 1{,}088 + 4{,}433 + 16 = 5{,}553.
+
+
+\text{Regime (A)} = 8 + 8 + 1{,}184 + 2{,}241 + 1{,}088 + 4{,}433 + 16 = 8{,}978.
+
+
+\text{Regime (B)} = 8{,}978 - 4{,}433 = 4{,}545.
+
+The Level 1 pairing is retained only as an efficiency reference; it does not target Level 1 security on both branches since HQC-1 is the Level 1 parameter set while ML-KEM-768 is Level 3.
+
+C.4 The compute benefit of regime (B)
+
+Regime (B) avoids hashing $|c_2|$ bytes per encapsulation. For Level 3, this is 8,978 bytes; for Level 5, 14,421 bytes. The wire ciphertext is unchanged by the regime choice: $c_2$ remains transmitted because $\mathsf{Dec}_2$ requires it. The saving is purely on the hash computation.
+
+Whether this saving is material depends on the ratio of SHA-3 throughput to HQC encaps/decaps cycle count on the target platform. At the time of writing, this ratio has not been measured on AVX2 or Cortex-A. The measurement is a prerequisite for committing to regime (B); if the saving is small relative to the HQC operation cost, the regime-(A) analysis is the operative result and regime (B) is a theoretical curiosity.
+
+---
+
+Appendix D: On the Unfiltered versus Filtered Binding Notions
+
+D.1 The filtered variant
+
+A filtered variant of Definition 2.1 replaces the winning condition by
+
+c \neq c' \ \land\ \mathsf{Dec}(sk, c) = \mathsf{Dec}(sk, c') \ \land\ \mathsf{Dec}(sk, c) \neq \bar{K}(sk, c) \ \land\ \mathsf{Dec}(sk, c') \neq \bar{K}(sk, c').
+
+The last two conjuncts exclude pairs in which one or both ciphertexts trigger implicit rejection.
+
+D.2 The pre-modification failure under the unfiltered notion
+
+The pre-modification HQC fails the unfiltered X-BIND-K-CT because there exist $c \neq c'$ both invalid, both rejected, with $\bar{K}(sk, c) = \bar{K}(sk, c')$. The rejection value depends only on $(\mathsf{H}(ek), m', \mathsf{salt})$, so distinct invalid ciphertexts that decode to the same message and salt share a rejection value. This is a binding failure: two distinct ciphertexts yield the same key. The adversary in the unfiltered game is free to submit such a pair.
+
+D.3 The filtered notion would exclude the failure
+
+Under the filtered definition, the adversary must produce ciphertexts that both pass validation, or both fail with distinct rejection values. The pre-modification failure — two invalid ciphertexts with the same rejection value — is excluded by the conjuncts $\mathsf{Dec}(sk, c) \neq \bar{K}(sk, c)$ and $\mathsf{Dec}(sk, c') \neq \bar{K}(sk, c')$. Under the filtered notion, the pre-modification HQC may well pass X-BIND-K-CT; the failure it exhibits is not within the filtered definition's scope.
+
+D.4 Consequence for the research question
+
+If the filtered notion were used, the project's motivating separation — that the deployed HQC* passes X-BIND-K-CT while pre-modification HQC fails it — would be invisible: both would pass. The unfiltered notion is the one under which the deployed specification's modification has content. The present work therefore uses the unfiltered notion throughout and does not restrict to filtered pairs. The choice is methodological: it makes the specification's modification legible as a binding improvement rather than as an IND-CCA2 fix alone.
+
+This commitment has consequences. The theorem statements (Theorems 5.1 and 6.1) are under the unfiltered notion. If a downstream application requires only the filtered notion, then the analysis of regime (B) reduces to a weaker requirement — namely, that the deployed HQC satisfy the filtered X-BIND-K-CT, which is implied by its unfiltered counterpart. Theorems 5.1 and 6.1 are therefore sufficient for the filtered notion as well, and they are strictly stronger than needed for applications that only require the filtered variant.
+
+---
+
+Appendix E: The Specification-Reading Obligation
+
+E.1 What must be read
+
+The proof of Theorem 6.1 closes under (B1) and (B2). The present appendix specifies what must be checked in the deployed specification to confirm these conditions. The task is reading, not theorem-proving; it produces a yes/no answer per condition and, if the answer is no, identifies the derivation step whose absence invalidates the template.
+
+The relevant sections of the deployed specification are the decapsulation routine and the definition of the implicit-rejection value. We list the specific items to confirm.
+
+E.2 Item-by-item checklist
+
+Item E.1 (B1). The deployed $\mathsf{Enc}_{\mathrm{PKE}}$ is deterministic in its arguments $(ek, m, e)$. In particular, no internal randomness is sampled during encryption. The PKE of HQC is a code-based scheme whose encryption is a deterministic function of the public key, the message, and the sampled error vector; the error vector is an explicit input to the encoding step, not implicit randomness. Confirm this in the deployed specification.
+
+Item E.2 (B2, rejection-value form). The deployed $\bar{K}(sk, c)$ is derived from a quantity that includes the full ciphertext $c$, not only $(\mathsf{H}(ek), m', \mathsf{salt})$. The August 2025 revision's stated intent was to bind the ciphertext into the derivation; the check is whether this binding is present in the deployed text. Concretely, check whether $\bar{K}$ is defined as $\mathsf{KDF}(\theta \| c)$ or as $\mathsf{KDF}(\theta)$ with $\theta = \mathsf{G}(\mathsf{H}(ek) \| m' \| \mathsf{salt})$. The former satisfies (B2); the latter fails it for ciphertexts that decode to the same $(m', \mathsf{salt})$.
+
+Item E.3 (salt inclusion on both paths). The salt $\mathsf{salt}$ appears in the derivation of both the true key $K$ and the rejection value $\bar{K}$, and is included in the re-encryption that defines the accept/reject decision.
+
+Item E.4 (public-key inclusion on both paths). The encapsulation key $\mathsf{H}(ek)$ appears on both paths. This is what makes the scheme binding across keypairs (Lemma A.3, X-BIND-K-PK), and it is the item the HQC* modification specifically addressed.
+
+Item E.5 (consistency of $\theta$ across paths). The true-key derivation uses $\theta^{\mathrm{accept}} = \mathsf{G}(\mathsf{H}(ek) \| m \| \mathsf{salt})$ and the rejection derivation uses $\theta^{\mathrm{reject}} = \mathsf{G}(\mathsf{H}(ek) \| m' \| \mathsf{salt})$. The proof template assumes these are computed by the same function $\mathsf{G}$ on the same input domain. If the deployed specification uses different domain separators or different functions for the two paths, adjust the template accordingly; the case analysis is unchanged in structure but the collision bounds refer to the relevant functions.
+
+E.3 Relationship to the August 2025 revision
+
+The August 2025 revision modified the Fujisaki–Okamoto transform of HQC to address an IND-CCA2 concern (the classical-security concern raised by Saarinen) and, in the course of doing so, to strengthen binding. Whether the deployed 12 October 2026 specification inherits these changes in full or in part is the object of the reading obligation. The proof template does not presuppose the answer; it states the conditions under which the template closes and points to the derivations whose presence or absence determines whether they do.
+
+The template is stated in terms of the deployed specification's actual steps, not in terms of an external analysis of a modified transform. This is deliberate: importing a binding theorem for a modified transform whose relationship to the deployed specification has not been verified is a methodological error, because the deployed specification may differ from the analysed transform in a derivation step that is load-bearing for binding. The template-based approach makes the dependence on the deployed text explicit.
+
+E.4 What the reading obligation is not
+
+The reading obligation is not a proof that the deployed specification differs from any external analysis. It is a check that the deployed specification satisfies the two conditions under which Theorem 6.1 closes. If the deployed specification coincides with the modified transform analysed externally, the reading confirms that the external analysis's conditions and the present template's conditions agree; if the deployed specification differs, the reading identifies the difference and the template either closes or fails on the deployed text. In either case, the analysis is self-contained on the deployed specification.
+
+---
+
+Appendix F: Mechanisation Scope and Targets
+
+F.1 What is targeted
+
+The mechanisation of the present work, when undertaken, targets three items.
+
+(F1) The reductions in Theorem 5.1. The reduction from the combiner's X-BIND-K-CT to the deployed HQC's and ML-KEM's X-BIND-K-CT involves game hops across the combiner, the random oracles, and the component KEMs. The reduction's correctness is non-trivial: it depends on the case split at $c_1 \| \mathsf{salt} = c_1' \| \mathsf{salt}'$ versus not, and on the reductions to the two component games. A mechanised proof of the reduction would establish that the loss is exactly as stated and that no case is missed.
+
+(F2) The reduction in Theorem 6.1. The three-case analysis of the deployed HQC's binding is similarly non-trivial, and its correctness depends on (B1) and (B2). A mechanised proof would discharge the case analysis under explicit assumptions on the re-encryption determinism and on the structure of the rejection value.
+
+(F3) Byte-level checks of the implementations. The specification defines acceptance as $c = c^\star$. An implementation may diverge from the specification — for example, comparing only a prefix of $c$ against $c^\star$, as in CVE-2026-10097. A byte-mutation sweep over every position of every ciphertext, including the salt and the rejection-path fields, tests the implementation's agreement with the specification's full-length comparison. This is complementary to (F1) and (F2), which are specification-level.
+
+F.2 What is not targeted
+
+(F4) Tautological formulations of the validation predicate. A mechanisation in which $\mathsf{Valid}_i$ is defined as $c_i = c_i^\star$ and an "invariant" asserts $\mathsf{Valid}_i \Rightarrow c_i = c_i^\star$ is a definitional restatement, not a theorem. It provides no assurance beyond the definition itself and no coverage of the implementation bugs that motivated the mechanisation effort. The present work does not target such formulations.
+
+(F5) The QROM extension of the IND-CCA argument. The C2PRI argument and the split-key PRF theorem, as imported, are stated in the ROM for the relevant proof steps. A QROM extension would require re-doing those arguments with quantum-accessible random oracles; this is not targeted and is flagged as an open problem.
+
+(F6) The side-channel evaluation of the deployed HQC. Side-channel evaluation is a separate empirical deliverable. The mechanisation work does not address the side-channel leakage of the HQC implementation, which has been demonstrated on Cortex-M4 and which motivates the platform split.
+
+F.3 Interface with byte-mutation testing
+
+The byte-mutation sweep is an empirical method, not a mechanisation. It is run against a reference implementation of the deployed HQC and of the combiner, and its results are reported as counts of detected vs. undetected mutations and as localisations of detected divergences. It is complementary to (F1)–(F3): a mechanised proof of the reductions establishes that the specification-level properties hold, and the byte-mutation sweep establishes that a specific implementation realises the specification. The two are not substitutes.
+
+The sweep should cover the salt field, the rejection-path fields, and the ciphertext fields whose length differs between the deployed HQC and the pre-modification version. The relevant class of bug — partial comparison over a prefix — is detectable by comparing the implementation's output against the specification's output on mutated inputs; it is not detectable by reading the specification alone, which is why it is an implementation-level concern.
+
+F.4 The role of the specification in mechanisation
+
+The specification defines $\mathsf{Valid}_i$ as full-length equality. The mechanisation's job is not to prove this definition; it is to prove that the reductions in (F1) and (F2) close under the definition, and to test that the implementation matches it. This division of labour is what makes the mechanisation informative: a tautological formulation would be trivially mechanisable but would prove nothing about the deployed implementation.
+
+---
+
+Appendix G: On the Seeded-Flaw Benchmark
+
+G.1 Sample-size considerations
+
+Let $n$ be the number of planted flaws in a class and $k$ the number detected. A point estimate of recall is $k/n$; a Wilson $1 - \alpha$ confidence interval provides a principled uncertainty band. For $n = 5$ and $\alpha = 0.05$, the Wilson interval width is approximately $\pm 0.30$ when $k/n = 0.8$; for $n = 8$, the width is approximately $\pm 0.25$. These intervals are wide enough that a single benchmark with ten to fifteen flaws supports qualitative detection claims ("the tooling detects some flaws in this class") but not quantitative claims ("the tooling's recall is $p$ with confidence level $1 - \alpha$").
+
+The design choice — 10–15 flaws across two artifact classes — yields 5–8 flaws per class. This is adequate for an exploratory benchmark, where the objective is to establish feasibility and to characterise failure modes, not to estimate detection rates precisely. A quantitative benchmark would require $n \ge 100$ per class and is a separate effort.
+
+G.2 Recommended flaw categories
+
+The following categories, drawn from the theoretical analysis in the main body, are recommended for seeding.
+
+Category I: filtered-versus-unfiltered confusion. A specification-level flaw in which the validity predicate silently excludes the rejection path, so that two invalid ciphertexts with the same rejection value are not counted as a binding violation. This is the pre-modification HQC failure abstracted into a template.
+
+Category II: tautological validation invariant. A specification-level flaw in which $\mathsf{Valid}$ is defined as $c = c^\star$ and an "invariant" is proved that restates the definition. This is the pattern the present work explicitly disclaims (Appendix F.2). Its presence in the benchmark tests whether analysis tools distinguish definitional restatements from non-trivial theorems.
+
+Category III: missing key-collision step. A proof-level flaw in an XOR-of-PRFs construction in which the reduction assumes that $K_2 \neq K_2'$ implies $\mathsf{PRF}_2(K_2, \tau) \neq \mathsf{PRF}_2(K_2', \tau)$. The inference is invalid without a key-collision-resistance assumption, as discussed in the main body's treatment of the outer KDF.
+
+Category IV: partial ciphertext comparison. An implementation-level flaw in which the re-encryption comparison reads only a prefix of $c$ against $c^\star$, allowing two ciphertexts to both pass validation despite differing in the uncompared suffix. This is the class instantiated by CVE-2026-10097 and CVE-2026-6330.
+
+Category V: salt omitted from re-encryption. An implementation-level flaw in which the salt is not included in the re-encryption input, so that two ciphertexts differing only in the salt both pass validation against the same re-encrypted value.
+
+Category VI: non-binding combiner. A specification-level flaw in which the combiner hashes only $(K_1, K_2)$ without including the ciphertexts in the transcript, so that distinct ciphertexts with the same component keys are indistinguishable to the KDF.
+
+G.3 Decoy modules
+
+Clean decoy modules — well-formed implementations that correctly perform full-length comparisons, correctly include the salt, and correctly hash the ciphertexts into the transcript — should be included at comparable density to the flawed modules. This tests the tools' false-positive rate, which is as important as their recall for an exploratory benchmark. The decoys should be realistic: they should not be obviously different in structure from the flawed modules, or the tools' detection will be an artifact of surface features rather than of the flaws themselves.
+
+G.4 Reporting
+
+The benchmark should report, per flaw category and per artifact class: the number planted, the number detected, the Wilson 95% confidence interval on the detection rate, and the localisation (line numbers or byte positions) of detected flaws. False positives should be reported with the same detail. The benchmark should not report a single aggregate detection rate, since the categories differ in detectability by construction and an aggregate rate is dominated by the easiest categories. Per-category reporting is the appropriate granularity for an exploratory benchmark.
+
+G.5 What the benchmark cannot establish
+
+The benchmark cannot establish a claim about the general capability of AI-assisted flaw detection, because the flaw categories are drawn from the theoretical analysis of this work and may be easier or harder to detect than flaws in the wild. Nor can it establish a claim about the deployed HQC implementation's actual security, because the planted flaws are synthetic. The benchmark's valid claim is local: it demonstrates that a class of tooling can or cannot detect a specific class of flaw in a specific setting. Generalisation beyond that setting is not supported.
+
+---
+
+Appendix H: Model Hierarchy and Scoping
+
+H.1 Three model classes
+
+The claims in this work are stated under three model classes, and the distinction between them is load-bearing.
+
+Standard model. No idealised primitives; all cryptographic primitives are instantiated and the security claims reduce to the standard assumptions on those instantiations. None of the binding theorems in this work is a standard-model theorem.
+
+Random-oracle model (ROM). The hash functions $\mathsf{H}$, $\mathsf{KDF}$, and (in Theorem 6.1) $\mathsf{G}$ are modelled as ideal random functions. Theorems 4.1, 4.2, 5.1, and 6.1 are ROM theorems. The reductions are tight in the ROM; no standard-model analogue is claimed.
+
+Quantum-accessible random-oracle model (QROM). The random oracles are accessible to quantum adversaries. No claim in this work is a QROM theorem for binding. The imported IND-CCA result is a ROM statement for the relevant proof steps; its QROM extension is not claimed.
+
+H.2 The imported IND-CCA component
+
+The IND-CCA security of the combined KEM is imported from the split-key PRF theorem. The theorem, as stated in the source, is for classical adversaries in the ROM. Its QROM extension, if available in the literature, is not invoked here. The present work's contribution is the binding analysis; the IND-CCA security is used only to establish that the combiner does not degrade the component KEMs' confidentiality, and the binding analysis is logically independent of the IND-CCA proof's model.
+
+H.3 The QROM boundary
+
+The QROM boundary is not a technicality. The C2PRI argument for the generic FO class is a ROM statement, and its QROM extension would require re-doing the random-oracle programming in the quantum setting. The Alagic–Bajaj–Kocoglu paper states its results in the ROM for classical adversaries; the source's abstract does not claim QROM for the C2PRI proof. The present work therefore records its IND-CCA and C2PRI claims as ROM statements and does not extend them to QROM.
+
+The binding theorems are similarly ROM statements. Their reduction structure — game hops over random-oracle collision events, followed by case analysis over the combiner's structure — would be re-worked in the QROM, but the re-working is not attempted here. The present work's contribution is the ROM binding analysis and the tightness structure of the reduction; the QROM question is left open.
+
+H.4 Implications for downstream use
+
+A downstream application that requires QROM security for its KEM combiner cannot rely on the present work for binding. The IND-CCA component of such a combiner would need a QROM IND-CCA theorem from the literature, and the binding component would need a QROM binding theorem that is not currently available. The present work's contribution is to settle the ROM binding question and to identify the QROM binding question as open.
+
+This scoping is not a weakness of the analysis; it is the correct scope for the ROM results. The literature's IND-CCA and C2PRI analyses are ROM results, and their extensions to QROM are open problems in their own right. The present work is consistent with the literature's model choice for the imported components and makes its own model choice for the contributed binding analysis explicit. A reader who requires QROM security should read the present work as a ROM-only contribution and look to the QROM literature — currently incomplete — for the binding properties it does not supply.
