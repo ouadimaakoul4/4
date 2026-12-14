@@ -1,0 +1,1898 @@
+MVMP-IDCF v0.5
+
+Industrial Closure as a Decision Problem over Resource-Constrained Timed Petri Nets: Marking-Equation Relaxation, Bounded Timed Reachability, Siphon Certificates, and Minimal Path/Cut-Set Duality
+
+Authors: Ouadi Maakoul and SI TEAM
+Date: 14 December 2026
+Status: Research specification; corrected mathematical formulation; algorithms revised; external cross-validation pending
+Primary application: Mars water-processing infrastructure
+Research philosophy: Literature-first · Falsification-first · Reproducible engineering
+
+---
+
+Abstract
+
+We formalize the industrial recoverability of an isolated planetary settlement as a decision problem over a resource-constrained timed Petri net $\mathcal{N}$. The framework separates four decision layers — qualitative closure, marking-equation feasibility, bounded timed reachability, and sustainability — and supplies, for each layer, either a witness or a checkable certificate where one exists.
+
+Version 0.5 incorporates ten corrections relative to v0.4, of which three are soundness-critical. First, the incidence matrix $C$ is defined over all places $P = P_R \cup P_C \cup P_L$, not over $P_R \cup P_L$ alone; capability places appear in $C$ when they are consumed (machine wear) or produced (machine build), and read arcs are encoded separately in $R$ and in the firing predicate. Without this correction, the marking-equation layer would fail to be a necessary condition for bounded reachability in the presence of wear. Second, the Farkas certificate explicitly requires $y \ge 0$; the omission of non-negativity would render the certificate unsound. Third, the bounded-timed-reachability algorithm is restricted to rational durations $\tau : T \to \mathbb{Q}_{>0}$ and maintains a Pareto-dominance frontier on the (marking, elapsed-time) pair; without this restriction and pruning rule the timed reachability graph is infinite in general and the classical complexity results do not carry over.
+
+The remaining seven corrections are precision fixes: explicit constructions for $\mathrm{ME} \not\Rightarrow \mathrm{QC}$ (via a read arc on an unmarked capability) and $\mathrm{QC} \not\Rightarrow \mathrm{ME}$ (via a missing resource token); an explicit acknowledgment that the siphon certificate is sound but incomplete for BTR failure; a labor-budget check $w(t) \le W$ added to the enablement predicate; correction of the LP dual objective for the homogeneous substrate constraint; restriction of the path/cut algorithm to simple firing sequences; sharpening of the T-invariant complexity entry to "nonnegative T-invariant existence"; and an explicit statement of the complexity of the sustainability predicate.
+
+The contribution claim is narrowed accordingly: we do not claim Petri-net decidability, the Ackermann or PSPACE complexity classifications, Farkas or siphon certificates, or path/cut duality as novel. The novelty is the encoding of industrial closure into this formalism, the four-layer decision procedure with its certificate taxonomy, and the pre-registered falsification test on a real Mars water-processing library against a METRIC + Markov baseline.
+
+---
+
+1. Introduction
+
+1.1 The closure problem
+
+An isolated settlement may deploy reliable equipment, maintain spare inventories, and operate additive manufacturing machines while remaining structurally unable to regenerate one or more of the capabilities required to maintain those machines. The failure of a control board, an elastomer seal, or a qualified inspection procedure transforms an equipment failure into an industrial recovery problem: the restoration of a function depends on the restoration of a capability that the settlement may not be able to restore.
+
+This condition is not captured by reliability engineering (probability of continued operation), by maintenance logistics (availability of spares), or by reliability block diagrams (functional dependency). It is captured by the older concept of industrial closure, whose three-layer decomposition — qualitative, quantitative, throughput — was introduced in the NASA Advanced Automation for Space Missions study.
+
+1.2 Historical positioning
+
+The NASA summer study was held in 1980 and published as NASA Conference Publication 2255 in 1982. Its Chapter 5.3, edited by Freitas and Gilbreath, defines qualitative closure ("can all parts be made?"), quantitative closure ("can enough parts be made?"), and throughput closure ("can parts be made fast enough?"). The same chapter defines the extraction ratio $R_n$ as "the mass of raw substrate material which must be processed to obtain a unit mass of useful system output having the desired mass fraction of element $n$", attributed to Freitas (1980a). It notes that the total net extraction ratio $R$ is bounded below by $\max_n R_n$ under serial processing and above by $\sum_n R_n$ under parallel processing. The study also introduces the vitamin-parts concept: hard-to-manufacture items may be supplied from Earth, with an assumed closure fraction of approximately 90–96%.
+
+Neither the NASA study nor Freitas's subsequent work supplies a decidable decision procedure for a given settlement design. MVMP-IDCF v0.5 supplies one, using standard Petri-net theory and standard certificates of Farkas and siphon theory.
+
+1.3 Complexity landscape
+
+The reachability problem for general Petri nets is Ackermann-complete: decidability was established by Mayr (1981), and the matching upper and lower bounds were obtained by Leroux and Schmitz (2015–2022). For bounded or structurally bounded subclasses, reachability is PSPACE-complete. Boundedness is therefore complexity-critical: it moves the problem from Ackermannian to PSPACE-complete, decidable by state-space exploration on the finite reachability graph.
+
+We state this explicitly because "the problem is decidable" is classical and is not a contribution of this framework. The contribution is the encoding of industrial closure into this formalism, the four-layer decision procedure with its certificate taxonomy, and the empirical test of whether the additional layers change architecture rankings.
+
+Timed extension. The timed reachability problem with arbitrary real-valued durations $\tau : T \to \mathbb{R}_{>0}$ does not admit finite state-space exploration in general; the timed reachability graph is infinite because the set of reachable (marking, timestamp) pairs is infinite. We therefore restrict to rational durations $\tau : T \to \mathbb{Q}_{>0}$ throughout, state this restriction explicitly, and note that the classical PSPACE-completeness of bounded reachability applies to the untimed case; the timed case inherits decidability from the finite state space under the rational restriction, and the state-space size is $O(T \cdot |\mathcal{M}|)$ where $|\mathcal{M}|$ is the number of reachable markings. We make no claim of PSPACE-completeness for the timed extension beyond this.
+
+1.4 Research question
+
+Given a resource-constrained timed Petri net $\mathcal{N} = (P, T, \bullet(\cdot), (\cdot)\bullet, \rho, m_0, \tau, w, \kappa, W)$ with a target capability marking $m_\tau$ and a recovery deadline $T$, does there exist a finite firing sequence $\sigma$ with total duration $\sum_{t \in \sigma} \tau(t) \le T$ such that $m_0 \xrightarrow{\sigma} m$ with $m \ge m_\tau$ and every read-arc and labor-budget constraint satisfied at every prefix?
+
+We answer this at four layers, with the implication chain $\mathrm{BTR} \Rightarrow \mathrm{ME}$ and $\mathrm{BTR} \Rightarrow \mathrm{QC}$, and with explicit constructions showing that $\mathrm{ME}$ and $\mathrm{QC}$ are incomparable.
+
+---
+
+2. Mathematical foundations
+
+2.1 Resource-constrained timed Petri net
+
+A resource-constrained timed Petri net is a tuple
+
+\mathcal{N} = (P, T, \bullet(\cdot), (\cdot)\bullet, \rho, m_0, \tau, w, \kappa, W)
+
+where:
+
+· $P = P_R \cup P_C \cup P_L$ is a finite set of places, partitioned into resource places $P_R$, capability places $P_C$, and labor places $P_L$;
+· $T$ is a finite set of transitions;
+· $\bullet t : T \to \mathbb{N}^{P}$ and $t\bullet : T \to \mathbb{N}^{P}$ are the input and output arc-weight functions, defined over all places $P$;
+· $\rho : T \to 2^{P_C}$ is the read-arc function: $c \in \rho(t)$ means $t$ requires $c$ to be marked ($m(c) \ge 1$) at firing time but does not consume it;
+· $m_0 \in \mathbb{N}^{P}$ is the initial marking;
+· $\tau : T \to \mathbb{Q}_{>0}$ is the duration of each firing (rational-duration restriction, see §1.3);
+· $w : T \to \mathbb{R}_{\ge 0}$ is the labor requirement in crew-hours per firing;
+· $\kappa : T \to \mathcal{S}$ is the skill class required for firing $t$;
+· $W \in \mathbb{R}_{\ge 0}$ is the crew-hour budget per unit time.
+
+Incidence matrix. The incidence matrix $C \in \mathbb{Z}^{P \times T}$ is defined over all places:
+
+C_{p,t} = t\bullet(p) - \bullet t(p), \qquad p \in P,\ t \in T.
+
+In particular:
+
+· if $t$ consumes a capability $c$ (machine wear), then $\bullet t(c) = 1$, $t\bullet(c) = 0$, and $C_{c,t} = -1$;
+· if $t$ produces a capability $c$ (machine build), then $\bullet t(c) = 0$, $t\bullet(c) = 1$, and $C_{c,t} = +1$;
+· if $t$ uses a capability $c$ without consuming it (read arc), then $c \in \rho(t)$ and $C_{c,t} = 0$ (read arcs add no net change to $C$); the read-arc requirement is enforced separately via $\rho$.
+
+Correction from v0.4. The previous version defined $C_{p,t}$ only for $p \in P_R \cup P_L$, thereby excluding $P_C$ from $C$. This was a soundness error: without $P_C$ in $C$, the marking-equation layer ignores capability consumption and production entirely and is not a necessary condition for bounded reachability in the presence of wear. The corrected definition places $C$ over all $P$.
+
+Read-arc matrix. Read arcs are encoded by $R \in \{0,1\}^{P_C \times T}$ with $R_{c,t} = 1$ iff $c \in \rho(t)$. The read-arc constraint is
+
+R^\top \, \mathbf{1}_{\{m(c) \ge 1\}} \;\ge\; R^\top \mathbf{1},
+
+i.e., $m(c) \ge 1$ for every $c \in \rho(t)$ at firing time. Read arcs are not expressible in $C$: the state equation $m_0 + Cx$ does not encode the intermediate enabling condition.
+
+Enablement. A transition $t$ is enabled at marking $m$ iff
+
+\big(\forall p \in P:\ m(p) \ge \bullet t(p)\big) \;\wedge\; \big(\forall c \in \rho(t):\ m(c) \ge 1\big) \;\wedge\; \big(w(t) \le W\big).
+
+Firing. Firing $t$ yields
+
+m'(p) = m(p) + C_{p,t} \quad \text{for all } p \in P.
+
+2.2 Machine wear as consumable capability tokens
+
+A capability $c \in P_C$ is not a permanent boolean. A machine that breaks and cannot be repaired is a consumed capability. We model capability places with integer markings $m(c) \in \mathbb{N}$, and transitions that consume a machine have $\bullet t(c) = 1$, $t\bullet(c) = 0$; transitions that build a machine have $\bullet t(c) = 0$, $t\bullet(c) = 1$; transitions that use a machine without consuming it have $c \in \rho(t)$. Because $C$ is defined over all $P$, capability consumption and production appear in $C_{c,t}$ as $-1$ and $+1$ respectively, and the state equation captures the net balance of capability tokens.
+
+This resolves the "machines never wear" objection: the central phenomenon — loss of a repairer that cannot be restored — appears as the emptying of a capability place that no reachable transition can refill.
+
+2.3 Timed firing under rational durations
+
+A firing sequence $\sigma = t_1 \cdots t_k$ has total duration
+
+\mathrm{dur}(\sigma) = \sum_{i=1}^{k} \tau(t_i).
+
+We adopt sequential semantics in v0.5: $t_i$ fires only after $t_{i-1}$ completes, and the labor budget is checked per firing ($w(t) \le W$). Concurrent semantics with an overlapping labor-budget scheduler are deferred to Step 2.
+
+Horizon correction. The horizon in earlier drafts bounded $|\sigma|$ (number of firings), not time. With $\tau(t) \neq 1$, $|\sigma| \le H$ does not imply $\mathrm{dur}(\sigma) \le T$. The corrected horizon is the duration $T$, and the reachability predicate is
+
+\mathrm{BTR}(\mathcal{N}, m_\tau, T) \;\equiv\; \exists \sigma \in T^*:\ \mathrm{dur}(\sigma) \le T,\ m_0 \xrightarrow{\sigma} m,\ m \ge m_\tau,
+
+with every prefix respecting read-arc and labor-budget constraints.
+
+2.4 The three closure layers
+
+We define three predicates in decreasing logical strength.
+
+Layer 3 — Bounded timed reachability (BTR). As above. This is the intended semantics. It is decidable for bounded nets with rational $\tau$ by finite state-space exploration.
+
+Layer 2 — Marking-equation feasibility (ME).
+
+\mathrm{ME}(m_0, m_\tau) \;\equiv\; \exists x \in \mathbb{N}^T:\ m_0 + Cx \ge m_\tau.
+
+With $C$ defined over all $P$ (§2.1), $\mathrm{ME}$ is a necessary condition for $\mathrm{BTR}$: any firing sequence $\sigma$ with Parikh image $x$ satisfies $m = m_0 + Cx$, so $m \ge m_\tau$ implies the inequality. It is a strict relaxation: integer feasibility of the state equation does not imply reachability, and the read-arc and labor-budget constraints are not encoded in $C$.
+
+Layer 1 — Qualitative closure (QC). Let $\kappa(m) = \{c \in P_C : m(c) \ge 1\}$. Define the monotone operator $F_{\mathrm{QC}}$ that maps a capability set to the union of capability outputs of all transitions whose capability prerequisites are contained in the set (resource requirements are ignored):
+
+F_{\mathrm{QC}}(S) = S \cup \{\text{produces\_cap}(t) : \text{requires\_cap}(t) \subseteq S\}.
+
+The qualitative closure is the least fixed point:
+
+\mathrm{QC}(m_0) = \bigcup_{k \ge 0} F_{\mathrm{QC}}^k(\kappa(m_0)).
+
+QC is a type-level relaxation: it ignores multiplicities, quantities, resource places, durations, read-arc persistence, and ordering.
+
+Implication chain.
+
+\mathrm{BTR}(m_0, m_\tau, T) \;\Rightarrow\; \mathrm{ME}(m_0, m_\tau) \;\wedge\; \mathrm{BTR}(m_0, m_\tau, T) \;\Rightarrow\; \kappa(m_\tau) \subseteq \mathrm{QC}(m_0).
+
+ME and QC are incomparable. Neither implies the other. The separations are established by explicit constructions in §2.5.
+
+2.5 Separations between ME and QC
+
+Proposition 2.1 ($\mathrm{ME} \not\Rightarrow \mathrm{QC}$). There exists a net and a target $m_\tau$ such that $\mathrm{ME}(m_0, m_\tau)$ is feasible but $\kappa(m_\tau) \not\subseteq \mathrm{QC}(m_0)$.
+
+Construction. Let $P_R = \{r\}$, $P_C = \{c_1, c, c_\tau\}$, $P_L = \emptyset$. Let $m_0(r) = 1$, $m_0(c_1) = 0$, $m_0(c) = 0$, $m_0(c_\tau) = 0$. Let $t$ have $\bullet t(r) = 1$, $t\bullet(c) = 1$, and read arc $\rho(t) = \{c_1\}$ (i.e., $t$ requires $c_1 \ge 1$ at firing, consumes $r$, produces $c$). Let $t'$ have $\bullet t'(c) = 1$, $t'\bullet(c_\tau) = 1$. Target: $m_\tau(c_\tau) = 1$, $m_\tau(r) = 0$, $m_\tau(c_1) = 0$, $m_\tau(c) = 0$.
+
+ME: Take $x(t) = 1$, $x(t') = 1$, others zero. Then $m_0 + Cx$:
+
+· $r$: $1 + (-1)(1) + 0 = 0$;
+· $c_1$: $0 + 0 + 0 = 0$ (read arc adds no net change to $C$);
+· $c$: $0 + (+1)(1) + (-1)(1) = 0$;
+· $c_\tau$: $0 + 0 + (+1)(1) = 1$.
+
+Thus $m_0 + Cx = (0, 0, 0, 1) \ge (0, 0, 0, 1) = m_\tau$. ME is feasible.
+
+QC: $\kappa(m_0) = \{r, c_1, c, c_\tau\} \cap P_C = \emptyset$ (since $m_0(c_1) = m_0(c) = m_0(c_\tau) = 0$). The QC operator inspects capability prerequisites: $\text{requires\_cap}(t) = \{c_1\} \not\subseteq \emptyset$, so $t$ is not applicable; $\text{requires\_cap}(t') = \{c\}$, and since $c \notin \emptyset$, $t'$ is also not applicable. Hence $\mathrm{QC}(m_0) = \emptyset$. The target capability $c_\tau \notin \emptyset$. Thus $\kappa(m_\tau) \not\subseteq \mathrm{QC}(m_0)$. $\square$
+
+The separation is driven by the read arc: ME ignores read arcs because they are not in $C$, so ME "fires" $t$ in the state-equation sense even though $c_1$ is unmarked; QC correctly blocks $t$ because $c_1$ is a capability prerequisite and is absent. This is the correct construction; the verbal argument in v0.4's Proposition F.3 was inadequate.
+
+Proposition 2.2 ($\mathrm{QC} \not\Rightarrow \mathrm{ME}$). There exists a net and a target $m_\tau$ such that $\kappa(m_\tau) \subseteq \mathrm{QC}(m_0)$ but $\mathrm{ME}(m_0, m_\tau)$ is infeasible.
+
+Construction. Let $P_R = \{r\}$, $P_C = \{c_1, c_2\}$, $P_L = \emptyset$. Let $m_0(r) = 0$, $m_0(c_1) = 1$, $m_0(c_2) = 0$. Let $t$ have $\bullet t(c_1) = 1$, $\bullet t(r) = 1$, $t\bullet(c_2) = 1$. Target: $m_\tau(c_2) = 1$, $m_\tau(c_1) = 0$, $m_\tau(r) = 0$.
+
+QC: $\kappa(m_0) = \{c_1\}$. The capability prerequisite of $t$ is $\{c_1\} \subseteq \kappa(m_0)$, so $c_2$ is added. $\mathrm{QC}(m_0) = \{c_1, c_2\}$. Thus $\kappa(m_\tau) = \{c_2\} \subseteq \{c_1, c_2\}$. QC passes.
+
+ME: For $x(t) = 1$, $x(t') = 0$, $m_0 + Cx$ has $r$-component $0 + (-1)(1) = -1$, which is negative. Since $m_\tau(r) = 0$, the inequality $m_0 + Cx \ge m_\tau$ fails in the $r$-coordinate ($-1 \not\ge 0$). No firing vector yields a non-negative marking in $r$ because $r$ has initial marking 0 and no transition produces $r$. Hence ME is infeasible. $\square$
+
+This is the T4 divergence witness: QC ignores the resource $r$ and passes; ME sees the negative resource marking and fails.
+
+2.6 Sustainability
+
+A T-invariant is $x \in \mathbb{N}^T \setminus \{0\}$ with $Cx = 0$. The sustainability predicate is
+
+\mathrm{SUST}(\mathcal{N}) \;\equiv\; \exists x \in \mathbb{N}^T \setminus \{0\} :\ Cx = 0 \;\wedge\; \exists \sigma : m_0 \xrightarrow{\sigma},\ \|\sigma\| = x.
+
+The second conjunct — firing-reachability of the Parikh vector $x$ — is essential: T-invariant existence is necessary but not sufficient for indefinite operation. A net may possess a T-invariant whose cycle cannot be entered from $m_0$, in which case the settlement can restore a function once but cannot sustain it. Complexity. The second conjunct asks whether a specific Parikh vector is realizable by a firing sequence from $m_0$; this is a reachability problem with a Parikh constraint, which is at least as hard as reachability (Ackermann-complete in general, PSPACE-complete for bounded nets). We do not claim otherwise.
+
+2.7 Siphons and traps
+
+A siphon is a set $S \subseteq P$ such that $\bullet S \subseteq S\bullet$: every transition that produces into $S$ also consumes from $S$. The defining property: if $m(S) = 0$ at some marking, then $m'(S) = 0$ for every reachable $m'$. A trap is the dual: $T \subseteq P$ with $T\bullet \subseteq \bullet T$.
+
+Deadlock certificate. A minimal siphon that can become empty along some reachable firing sequence is a sound structural deadlock certificate: once $m(S) = 0$, no transition can replenish $S$. This replaces the informal "cycle $A \leftrightarrow B$" example of earlier drafts with a structural, decidable criterion.
+
+Incompleteness. The siphon certificate is sound but incomplete for BTR failure. BTR may fail without any siphon becoming empty. Example: a transition consumes $c$ to produce $c'$, and the target requires both $c$ and $c'$ to be marked, with $m_0(c) = 1$. No siphon is empty at any reachable marking, but the target is unreachable because the intermediate marking violates the target's conjunctive requirement. Algorithm 4 will return DEADLOCK-FREE, and the master procedure falls through to UNREACHABLE-BTR with only an explored frontier — no compact certificate. This mirrors the Farkas incompleteness at ME and is stated explicitly.
+
+2.8 Marking-equation infeasibility: Farkas certificate
+
+If the system $m_0 + Cx \ge m_\tau$, $x \ge 0$ has no real solution, then by Farkas's lemma there exists $y \in \mathbb{R}_{\ge 0}^{P}$ with
+
+y^\top C \le 0, \qquad y^\top (m_\tau - m_0) > 0. \tag{F}
+
+Non-negativity. The requirement $y \ge 0$ is essential. Without it, a mixed-sign $y$ can satisfy $y^\top C \le 0$ and $y^\top(m_\tau - m_0) > 0$ even when the system is feasible, and the certificate is unsound. The definition in v0.4 omitted $y \ge 0$; v0.5 states it explicitly.
+
+Soundness. If $y \ge 0$ satisfies (F) and $\sigma$ is a firing sequence with $m_0 \xrightarrow{\sigma} m \ge m_\tau$, then $m - m_0 = C\|\sigma\|$ with $\|\sigma\| \ge 0$, so $y^\top(m - m_0) = y^\top C \|\sigma\| \le 0$, contradicting $y^\top(m - m_0) \ge y^\top(m_\tau - m_0) > 0$.
+
+Incompleteness. A missing Farkas certificate proves nothing: real feasibility does not imply integer feasibility, and integer feasibility of the state equation does not imply reachability. There is no compact certificate for "no witness within $T$" at the BTR layer; a non-reachability verdict is established by exhaustive exploration of the finite reachability graph. If non-reachability within $T$ had a polynomial-size checkable certificate, then BTR would be in NP; by PSPACE-completeness of bounded reachability (untimed case), this would imply PSPACE = NP.
+
+2.9 Extraction ratios
+
+Following NASA CP-2255 §5.3, the extraction ratio for element $n$ is $R_n$ = (mass of raw substrate processed) / (unit mass of output containing element $n$). The system substrate-processing capacity per unit output is $R(x) = \sum_t x(t) s(t) / \sum_t x(t) o(t)$, where $s(t)$ is substrate mass consumed by $t$ and $o(t)$ is output mass produced. Complete closure requires
+
+R(x) \ge R_n \quad \text{for every element } n \text{ with } O_n > 0.
+
+Under serial processing $R$ must reach $\max_n R_n$; under parallel processing it must reach $\sum_n R_n$. The v0.3 claim that "$R_n \ge 1$" is vacuous, since $R_n$ is a ratio of substrate to output mass and is always $\ge 1$ for any nonzero element content. The actual constraint compares the system capacity $R$ to the per-element requirement $R_n$; the gap $R_n - R$ is the substrate deficit for element $n$.
+
+In the Petri-net encoding, substrate feasibility is a homogeneous linear constraint on $x$:
+
+\sum_t x(t) \big(s(t) - R_n^* o(t)\big) \ge 0 \quad \text{for each } n,
+
+where $R_n^*$ is $\max_n R_n$ (serial) or $\sum_n R_n$ (parallel). This constraint is incorporated into the closure-margin ILP (§2.10).
+
+2.10 Minimal path sets, minimal cut sets, and vitamin parts
+
+Let $\Pi_f$ be the set of recovery pathways for essential function $f$: firing sequences $\sigma$ with $\mathrm{dur}(\sigma) \le T$ and $m(\sigma) \ge m_f$. For each $\pi \in \Pi_f$, let
+
+R_\pi = \{i \in I : i \text{ is consumed by, or a prerequisite of, a transition in } \pi\} \subseteq I.
+
+Minimal path sets are the inclusion-minimal members of $\{R_\pi : \pi \in \Pi_f\}$: the sets whose presence suffices.
+
+Minimal cut sets are the inclusion-minimal hitting sets of $\{R_\pi : \pi \in \Pi_f\}$: the sets whose absence blocks recovery.
+
+Vitamin parts are the items present in every recovery pathway:
+
+\mathcal{V}_f = \bigcap_{\pi \in \Pi_f} R_\pi.
+
+Equivalently, $\mathcal{V}_f$ is the set of singleton minimal cut sets: $i \in \mathcal{V}_f \Leftrightarrow \{i\} \in \mathcal{C}_{\min}(f)$. If the only pathway requires $\{i, j\}$, then $i$ and $j$ are vitamin parts and the minimal cut sets are $\{i\}$ and $\{j\}$; their intersection is empty, confirming that intersecting over cut sets gives the wrong answer (v0.4 corrected this; the corrected definition stands).
+
+Settlement-level vitamin set. $\mathcal{V} = \bigcup_{f \in \mathcal{F}} \mathcal{V}_f$ — union, not intersection: an item that is vitamin for any essential function is a settlement-level irreducible dependency.
+
+Quantity correction. Imports are vectors $e \in \mathbb{R}_{\ge 0}^I$, not item types. Path/cut sets are over item types for structural analysis; the closure margin (§2.11) is over vectors. The two are not interchangeable.
+
+2.11 Closure margin
+
+\mu(m_0, m_\tau) = \min_{e \ge 0} \big\{ c^\top e : \exists x \in \mathbb{N}^T,\ m_0 \oplus e + Cx \ge m_\tau,\ Sx \ge 0 \big\},
+
+where $c \in \mathbb{R}_{\ge 0}^I$ is a cost vector and $S$ is the substrate-constraint matrix (rows $s(t) - R_n^* o(t)$ per element $n$). $\oplus$ denotes addition on the imported-item coordinates. $\mu = 0$ iff the settlement is ME-recoverable without imports; larger $\mu$ means larger external import is needed.
+
+LP relaxation and dual. The LP relaxation is
+
+\mu_{\mathrm{LP}} = \min_{e \ge 0,\, x \ge 0} \big\{ c^\top e : Cx + Ee \ge m_\tau - m_0,\ Sx \ge 0 \big\},
+
+where $E$ is the import-incidence matrix. Its dual is
+
+\mu_{\mathrm{LP}} = \max_{\lambda \ge 0,\, \gamma \ge 0} \lambda^\top (m_\tau - m_0) \quad \text{s.t.} \quad C^\top \lambda + S^\top \gamma \le 0,\quad E^\top \lambda \le c. \tag{D}
+
+Correction from v0.4. The substrate constraint $Sx \ge 0$ is homogeneous (right-hand side zero). Consequently, the dual variable $\gamma$ does not appear in the dual objective: the dual objective is $\lambda^\top(m_\tau - m_0)$, not $\lambda^\top(m_\tau - m_0) + \gamma^\top(R_n^* \mathbf{1})$. The v0.4 formula was inconsistent with the primal constraint structure. The corrected dual (D) is a valid Farkas-style certificate of the lower bound: any $(\lambda, \gamma)$ satisfying the dual constraints gives $\mu \ge \lambda^\top(m_\tau - m_0)$. The LP dual certifies a lower bound; the integer gap is unbounded in general and is reported separately.
+
+Margin semantics. $\mu_{\mathrm{LP}}$ is a certified lower bound; $\mu$ is exact when the integer solver terminates. The margin is a relaxation-based score, not a reachability score: $\mu = 0$ does not imply BTR, and $\mu > 0$ does not imply BTR fails. It is reported as a necessary-condition margin.
+
+---
+
+3. Architecture
+
+3.1 Five-layer representation
+
+Layer Places Transitions Enablement / consumption
+L1 — Physical assets Component tokens, machine tokens Replace, repair, install, scrap Machine tokens consumable; component tokens with multiplicity
+L2 — Resources Feedstock, energy, water, reagents Extraction, manufacturing, recycling $\bullet t(p)$ per firing; $R_n$ per element
+L3 — Industrial capabilities Machining, inspection, PCB assembly, qualification Build-machine, qualify-process, calibrate Capability tokens with multiplicity; wear as $\bullet t(c)$
+L4 — Human and information Crew-hour places, skill-class tokens, documentation Skill-qualified operation, training $w(t)$ crew-hours; $\kappa(t)$ skill class; $W$ budget
+L5 — Essential services Potable water, atmosphere, power Service restoration Dependency on all lower layers
+
+Read arcs $\rho(t)$ allow a transition to use a capability without consuming it. Capability consumption ($\bullet t(c) = 1$) models wear. Both appear in $C$ when the net count changes; read arcs appear only in $\rho$.
+
+3.2 Qualification as a first-class transition
+
+A produced part that is not inspected is not a qualified part. Every capability token produced by a manufacturing transition must also be the output of an inspection transition that (a) consumes the unqualified part, (b) requires an inspection capability as a read arc, and (c) produces the qualified token. Without this gate, QC overestimates closure — one of the failure modes the real-library test (§6) is designed to detect.
+
+3.3 Data model
+
+```python
+@dataclass
+class Resource:
+    id: str
+    unit: str
+    initial_qty: float
+    element_composition: dict[str, float]
+    extraction_ratios: dict[str, float]
+    recycle_fraction: float
+    renewable: bool
+
+@dataclass
+class Operation:
+    id: str
+    consumes: dict[str, float]
+    produces: dict[str, float]
+    requires_capabilities: dict[str, int]   # consumed (wear)
+    read_capabilities: set[str]             # used but not consumed
+    produces_capability: Optional[str]
+    batch_size: int
+    duration: float                         # tau(t), rational
+    labor_class: str                        # kappa(t)
+    labor_hours: float                      # w(t)
+    substrate_mass: float                   # s(t)
+    output_mass: float                      # o(t)
+    qualification_required: bool
+    provenance: str                         # "measured" | "synthetic" | "assumed"
+```
+
+---
+
+4. Algorithms
+
+4.1 Qualitative closure
+
+$F_{\mathrm{QC}}$ is monotone on the finite lattice of capability subsets; by Knaster–Tarski the least fixed point exists and iteration terminates in at most $|T| + 1$ steps. Algorithm:
+
+```
+Algorithm 1  QC(m₀)
+1:  κ ← { c ∈ P_C : m₀(c) ≥ 1 }
+2:  repeat
+3:      κ' ← κ
+4:      for t ∈ T do
+5:          if requires_cap(t) ⊆ κ then κ ← κ ∪ { produces_cap(t) }
+6:      end for
+7:  until κ' = κ
+8:  return κ
+```
+
+This layer ignores quantities, resource places, read arcs, durations, and ordering. It is a necessary condition only.
+
+4.2 Marking-equation feasibility with Farkas certificate
+
+```
+Algorithm 2  ME(m₀, m_τ, C)
+1:  Solve the integer program: m₀ + Cx ≥ m_τ, x ≥ 0
+2:  if feasible then return (FEASIBLE, x)      # necessary, not sufficient
+3:  else:
+4:      Solve LP relaxation and extract y ≥ 0:
+5:          y ≥ 0,  yᵀC ≤ 0,  yᵀ(m_τ − m₀) > 0
+6:      return (INFEASIBLE, y)                   # sound certificate
+7:  end if
+```
+
+Certificate semantics. $y \ge 0$ is required. The certificate is sound (Proposition, §2.8) and incomplete: integer infeasibility of the state equation does not imply non-reachability, and real feasibility does not imply integer feasibility. Algorithm 2 returns a three-valued verdict: INFEASIBLE (certified), FEASIBLE (necessary only), or UNKNOWN on solver timeout.
+
+4.3 Bounded timed reachability
+
+Correction from v0.4. Three changes: (i) $\tau$ restricted to $\mathbb{Q}_{>0}$ (see §1.3); (ii) visited set maintains the minimum elapsed time per marking (Pareto dominance on (marking, time)), not exact $(m, t)$ pairs; (iii) labor budget $w(t) \le W$ is checked at enablement.
+
+Pareto dominance. For each marking $m$, maintain $t_{\min}(m) = \min\{t : (m, t) \text{ reachable}\}$. If a state $(m, t)$ is popped with $t \ge t_{\min}(m)$, skip it: it is dominated. If $(m', t')$ is reached with $t' < t_{\min}(m')$ (or $m'$ is new), update and push. This reduces the explored state space to $O(|\mathcal{M}|)$ where $|\mathcal{M}|$ is the number of reachable markings. It is sound because reachability within $T$ from a marking $m$ depends only on the remaining budget $T - t$, which is largest for the minimum $t$.
+
+```
+Algorithm 3  BTR(m₀, m_τ, T, τ)
+Require: bounded net, rational τ, deadline T
+Ensure:  (REACHABLE, σ) | (NOT-REACHABLE, |visited|) | (UNKNOWN, frontier)
+
+1:  frontier ← priority queue keyed by time; [(m₀, 0, [])]
+2:  t_min[m] ← ∞ for all markings m;  t_min[m₀] ← 0
+3:  while frontier ≠ ∅ do
+4:      (m, t, σ) ← frontier.extract_min()
+5:      if t > t_min[m] then continue
+6:      if m ≥ m_τ then return (REACHABLE, σ)
+7:      if t ≥ T then continue
+8:      for t' ∈ T do
+9:          if not enabled(m, t') then continue    # includes w(t') ≤ W
+10:         t' ← t + τ(t')
+11:         if t' > T then continue
+12:         m' ← m + C·e_{t'}
+13:         if t' < t_min[m'] then
+14:             t_min[m'] ← t'
+15:             frontier.push((m', t', σ ⋅ [t']))
+16:         end if
+17:     end for
+18: end while
+19: return (NOT-REACHABLE, |{m : t_min[m] < ∞}|)
+```
+
+Correctness of the Pareto pruning. Let $\sigma$ reach $m$ at time $t_1$, and let $\sigma'$ reach $m$ at time $t_2 < t_1$. Any firing sequence $\rho$ valid from $(m, t_1)$ with $\mathrm{dur}(\rho) \le T - t_1$ is also valid from $(m, t_2)$ (enablement is independent of time; only the deadline depends on it), and $\mathrm{dur}(\rho) \le T - t_2$ since $T - t_2 > T - t_1$. Thus the minimum $t$ per marking dominates. $\square$
+
+Complexity. For rational $\tau$ with common denominator $d$, scale to integers $\tilde{\tau} = d \tau$. The state space is bounded by $|\mathcal{M}| \cdot (T/d + 1)$, but Pareto pruning reduces effective exploration to $O(|\mathcal{M}|)$ states. Each state explores $|T|$ transitions; each marking update costs $O(|P|)$. Total: $O(|\mathcal{M}| \cdot |T| \cdot |P|)$. Since $|\mathcal{M}| \le M^{|P|}$ for boundedness bound $M$, the worst case is exponential in $|P|$ when $M$ is given in binary — consistent with the classical PSPACE-completeness of untimed bounded reachability. The timed extension with rational $\tau$ remains decidable by finite exploration; we make no stronger complexity claim.
+
+Certificate semantics. REACHABLE is witnessed by $\sigma$. NOT-REACHABLE on a fully explored bounded net is witnessed by the exhausted visited set — a non-compact certificate; there is no general compact proof of non-reachability within $T$.
+
+4.4 Siphon-based deadlock certificate
+
+```
+Algorithm 4  SIPHON-CERT(m₀)
+1:  Compute minimal siphons S₁, …, S_k of the net
+2:  for each S_i do
+3:      if m₀(S_i) = 0 then return (SIPHON-CERT, S_i, ε)
+4:      if ∃ reachable m with m(S_i) = 0 then
+5:          return (SIPHON-CERT, S_i, σ)
+6:      end if
+7:  end for
+8:  return (DEADLOCK-FREE)
+```
+
+Incompleteness. The certificate is sound: once $m(S) = 0$, no transition can replenish $S$. It is incomplete for BTR failure: BTR may fail without any siphon emptying (see §2.7). DEADLOCK-FREE does not imply BTR succeeds; it only means no siphon-based certificate was found. The master procedure (§4.8) therefore falls through to UNREACHABLE-BTR when DEADLOCK-FREE is returned but BTR fails.
+
+4.5 Sustainability
+
+```
+Algorithm 5  SUST(m₀, T)
+1:  X ← { x ∈ ℕ^T \ {0} : Cx = 0 }
+2:  if X = ∅ then return (UNSUSTAINABLE, "no T-invariant")
+3:  for x ∈ X do
+4:      if ∃ σ : m₀ →σ with ‖σ‖ = x then
+5:          return (SUSTAINABLE, x, σ)
+6:      end if
+7:  end for
+8:  return (UNSUSTAINABLE, "T-invariants exist, none firing-reachable")
+```
+
+The distinction between "no T-invariant" and "T-invariant exists but unreachable" is operationally meaningful: the latter is a bootstrap deadlock on a sustainment cycle.
+
+4.6 Minimal path sets, cut sets, vitamin parts
+
+Correction from v0.4. The set $\Pi_f$ of firing sequences with $\mathrm{dur}(\sigma) \le T$ and $m(\sigma) \ge m_f$ is infinite in general, because cycles can be traversed arbitrarily many times within a finite horizon. Algorithm 6 is therefore restricted to simple firing sequences (no repeated marking along the sequence), which is finite and sufficient for reachability.
+
+```
+Algorithm 6  PATH-CUT(m₀, m_τ, T, I)
+Require: imported-item universe I
+Ensure:  (𝒫_min, 𝒞_min, 𝒱)
+
+1:  Π ← all simple firing sequences σ with dur(σ) ≤ T and m(σ) ≥ m_τ
+2:  for each π ∈ Π:
+3:      R_π ← { i ∈ I : i is consumed by or prerequisite of a transition in π }
+4:  𝒫_min ← inclusion-minimal elements of { R_π : π ∈ Π }
+5:  𝒞_min ← minimal hitting sets of { R_π : π ∈ Π }
+6:  𝒱 ← ⋂_{π ∈ Π} R_π
+7:  return (𝒫_min, 𝒞_min, 𝒱)
+```
+
+Duality. $\mathcal{P}_{\min}$ and $\mathcal{C}_{\min}$ are dual: each is the family of minimal transversals of the other. Vitamin characterization. $\mathcal{V} = \{i : \{i\} \in \mathcal{C}_{\min}\}$; this equals $\bigcap_\pi R_\pi$. Correction from v0.3: $\mathcal{V}$ is not $\bigcap_{I^\star \in \mathcal{C}_{\min}} I^\star$; the intersection over cut sets gives the wrong operation.
+
+Complexity. Naive enumeration is $O(2^{|I|} \cdot |\Pi_{\mathrm{simple}}|)$; tractable for $|I| \le 20$. Beyond that, replace step 5 with SAT-based MUS enumeration; report exact solutions up to the tractable limit and a certified approximation beyond it. $|\Pi_{\mathrm{simple}}|$ is bounded by $|\mathcal{M}|^{|\mathcal{M}|}$ in the worst case, so the algorithm is doubly exponential in net size — a known cost of simple-path enumeration, mitigated by the small $|I|$ in practice.
+
+4.7 Closure margin
+
+```
+Algorithm 7  MARGIN(m₀, m_τ, C, S, E, c)
+1:  Solve LP relaxation:
+        min cᵀe  s.t.  Cx + Ee ≥ m_τ − m₀,  Sx ≥ 0,  x ≥ 0,  e ≥ 0
+2:  if infeasible then return (∞, Farkas certificate)
+3:  μ_LP ← optimal value of LP
+4:  Extract dual (λ, γ) ≥ 0:  Cᵀλ + Sᵀγ ≤ 0,  Eᵀλ ≤ c
+5:  Solve the integer program with the same constraints
+6:  if feasible then return (μ_IP, e*)
+7:  else return (μ_LP, "LP lower bound; integer gap")
+```
+
+The dual (λ, γ) certifies the lower bound: $\mu \ge \lambda^\top(m_\tau - m_0)$. The γ term appears only in the dual constraint $C^\top\lambda + S^\top\gamma \le 0$, not in the dual objective (see §2.11).
+
+4.8 Master decision procedure
+
+```
+Algorithm 8  MVMP-DECIDE(𝒩, m_τ, T, I, c)
+1:  κ* ← QC(m₀)
+2:  if κ(m_τ) ⊄ κ* then return (UNREACHABLE-QC, missing capabilities)
+3:  (v_ME, cert_ME) ← ME(m₀, m_τ, C)
+4:  if v_ME = INFEASIBLE then return (UNREACHABLE-ME, Farkas y)
+5:  (v_BTR, cert_BTR) ← BTR(m₀, m_τ, T, τ)
+6:  if v_BTR = REACHABLE then
+7:      (𝒫, 𝒞, 𝒱) ← PATH-CUT(m₀, m_τ, T, I)
+8:      (μ, e*) ← MARGIN(m₀, m_τ, C, S, E, c)
+9:      return (RECOVERABLE, σ, 𝒫, 𝒞, 𝒱, μ)
+10: end if
+11: (v_SIPHON, cert_SIPHON) ← SIPHON-CERT(m₀)
+12: if v_SIPHON = SIPHON-CERT then return (UNREACHABLE-SIPHON, S, σ)
+13: return (UNREACHABLE-BTR, explored frontier)
+```
+
+Verdict taxonomy. RECOVERABLE with witness and margin; UNREACHABLE-QC, UNREACHABLE-ME, UNREACHABLE-SIPHON with compact certificates; UNREACHABLE-BTR with exhaustive exploration but no compact certificate. This taxonomy makes explicit which failures are certified and which are explored.
+
+---
+
+5. Complexity and certification
+
+Statement Status Reference
+General Petri-net reachability is Ackermann-complete Established Mayr (1981); Leroux–Schmitz (2015–2022)
+Bounded / structurally bounded (untimed) reachability is PSPACE-complete Established Classical
+Bounded timed reachability with rational $\tau$ is decidable by finite exploration Established This work, via product-net state-space size $O(T \cdot
+State-equation infeasibility has a Farkas certificate ($y \ge 0$) Established Farkas's lemma
+Emptiable siphon is a sound (but incomplete for BTR) deadlock certificate Established Siphon theory
+"No witness within $T$" has no general compact certificate Established limitation If BTR is PSPACE-complete and non-reachability had poly-size certificate, PSPACE = NP
+Nonnegative T-invariant existence NP-complete Classical; note nonnegativity is required — the integer kernel is polynomial-time
+Sustainability predicate (Parikh-reachability of a T-invariant) At least as hard as reachability This work
+Encoding of industrial closure into this formalism Candidate contribution This work
+Empirical decision-relevance test on a real process library Candidate contribution This work
+
+We do not claim decidability, the complexity classification, the Farkas certificate, the siphon certificate, or path/cut duality as novel.
+
+---
+
+6. Verification strategy
+
+Cross-validation. Algorithms 1–5 are cross-validated against LoLA, TINA, and TAPAAL on the toy test suite. TAPAAL is reported as the fastest on a recent benchmark; LoLA is competitive in the reachability category. Agreement on reachability, deadlock-freeness, and boundedness is a precondition for trusting the hand-rolled implementation.
+
+Test suite.
+
+# Test Expected Layer
+T1 No operations; target ∈ $m_0$ RECOVERABLE at $T = 0$ BTR
+T2 Linear chain QC = ME = BTR all
+T3 Unseeded cycle UNREACHABLE-QC + siphon certificate QC + siphon
+T4 Resource prerequisite ignored by QC, missing resource QC ✓, ME ✗ (Farkas $y$); this is the §2.5 Prop. 2.2 construction QC/ME divergence — code test, not hypothesis test
+T5 Diamond AND/OR, one route depleted RECOVERABLE via alternative BTR
+T6 Single imported item blocks recovery $\mathcal{P}_{\min} = \{\{i\}\}$, $\mathcal{C}_{\min} = \{\{i\}\}$, $\mathcal{V} = \{i\}$ path/cut
+T7 Redundant machines sharing control board RECOVERABLE; shared dependency flagged BTR
+T8 T-invariant exists; cycle unreachable UNSUSTAINABLE ("cycle unreachable") SUST
+T9 5-component toy vs exact CTMC MC within CI probabilistic
+T10 Fréchet bounds bounds hold invariant
+T11 Cross-check T1–T8 against LoLA/TAPAAL agreement external oracle
+T12 Library perturbation verdict stability under route drop/add robustness
+
+Role of T4. T4 diverges by construction. It is a code-correctness test verifying that the implementation detects a QC/ME divergence when one is built in (specifically the §2.5 Prop. 2.2 construction). It does not test the hypothesis that QC and ME diverge on the real Mars water-processing library. That hypothesis is tested by F1 in §7.1.
+
+Separation-witness tests. T4 tests $\mathrm{QC} \not\Rightarrow \mathrm{ME}$. A companion code test T4b tests $\mathrm{ME} \not\Rightarrow \mathrm{QC}$ using the §2.5 Prop. 2.1 construction (read arc on unmarked capability). Both are code-correctness tests; neither is a hypothesis test on the real library.
+
+---
+
+7. Experimental design
+
+F1 — the hypothesis test on the real library. Does ME produce a different verdict from QC on the Mars water-processing library, across the plausible parameter range? If QC and ME agree on every architecture and every parameter point, the marking-equation layer adds no decision value for this domain. This is the central falsification test, conducted on the real library, not on T4.
+
+F2 — the BTR/ME test. Does BTR produce a different verdict from ME? ME is a necessary condition; if BTR fails where ME succeeds, the gap is the integer/reachability gap. If the gap never appears on the real library, then ME is a sufficient proxy for BTR in this domain.
+
+F4 — the baseline comparison. The baseline is METRIC plus a Markov spares model on identical data. The comparison metric is the Spearman rank correlation $\rho$ between the architecture ranking produced by MVMP-DECIDE and the ranking produced by the baseline. A pre-registered threshold ($\rho \ge 0.8$ means agreement; $\rho < 0.8$ means the frameworks disagree) is fixed before the experiment. If $\rho \ge 0.8$, MVMP does not add ranking information; if $\rho < 0.8$, the disagreement must be explained by a concrete mechanism (e.g., a vitamin part invisible to METRIC).
+
+Library perturbation. Each transition is tagged with provenance: measured, synthetic, or assumed. Perturbation tests drop or add alternative routes and check whether the layered verdicts remain stable. A verdict that flips under a minor route change is reported as fragile, and the transition responsible is identified.
+
+Parameter anchoring.
+
+· JPL (2026): 1.81 t·resident⁻¹·yr⁻¹ replacement demand for a 1,000-resident base at 1% growth; local manufacturing raises site electricity from 11.78 MW to 19.53 MW; the figure is a stock-renewal bound, not a population target. arXiv:2610.00167 / JPL Dataverse doi:10.48577/jpl.BEIHWF.
+· NASA CP-2255 (1982): extraction ratios $R_n$, closure fraction ~90–96%, vitamin parts 4–10% of mass.
+· Thompson & Shkedi (2004): ISS ORU maintenance logistics, MTTR, spare inventory.
+· Chen et al. (2025): ECLSS reliability data update; cited for the data-gap status, not as direct calibration data.
+
+All synthetic parameters are labeled synthetic. No measured Mars-system failure rate is claimed.
+
+---
+
+8. Falsification criteria
+
+# Criterion Consequence
+F1 ME = QC on all real-library architectures and parameters ME adds no decision value for this domain
+F2 BTR = ME on all real-library architectures and parameters ME is a sufficient proxy; BTR adds no value
+F3 Vitamin set $\mathcal{V}$ identical across all architectures Residual-dependency analysis uninformative
+F4 Spearman $\rho \ge 0.8$ vs METRIC+Markov baseline MVMP does not change rankings
+F5 MC fails to converge to exact CTMC on T9 Probabilistic layer miscalibrated
+F6 State space exceeds resource budget at every $T$ Framework intractable for the application
+F7 Verdicts flip under minor library perturbation Results fragile; provenance audit required
+
+F1–F4 are hypothesis tests. F5–F7 are implementation-quality gates. A negative result on F1–F4 is a finding about the problem domain, not a failure of the framework.
+
+---
+
+9. Limitations (explicit)
+
+1. No compact certificate for non-reachability within $T$. Only Farkas and siphon certificates are compact. A NOT-REACHABLE verdict at BTR is an exhaustive-search result.
+2. Siphon certificate is incomplete for BTR failure. BTR may fail without any siphon emptying; in that case no compact structural certificate exists (§2.7).
+3. Boundedness is an assumption. Verdicts are model-dependent: changing the bound $M$ can change the verdict. Boundedness is checked independently and reported.
+4. Timed restriction to rational $\tau$. For irrational or real-valued durations, the timed reachability graph is infinite in general and finite state-space exploration is not sound. The framework restricts to $\mathbb{Q}_{>0}$; the classical PSPACE bound applies to the untimed case, and the timed extension inherits decidability from the finite state space under this restriction.
+5. ME is necessary, not sufficient. $\mu = 0$ does not imply BTR.
+6. Quantities and types are separated. Path/cut sets are over item types; the margin is over vectors. The two are not interchangeable.
+7. Read arcs are not in $C$. The state equation alone cannot detect read-arc violations; ME is a strict relaxation that ignores read arcs and labor budgets.
+8. Concurrency is deferred. v0.5 uses sequential semantics; the labor budget $W$ is checked per firing, not over overlapping concurrent transitions.
+9. LP lower bound is certified; integer gap is unbounded. The dual (λ, γ) certifies $\mu_{\mathrm{LP}}$; the integer gap $\mu - \mu_{\mathrm{LP}} \ge 0$ is reported, not bounded.
+10. Simple-path restriction in PATH-CUT. Algorithm 6 enumerates simple firing sequences; cyclic sequences within $T$ are not enumerated. This is sufficient for reachability (simple paths dominate) but may miss import sets arising only from cyclic pathways.
+11. The framework cannot establish complete industrial independence, multigenerational survival, or actual Martian manufacturing performance.
+
+---
+
+10. Roadmap
+
+Step 0. Algorithms 1–8 implemented; T1–T8, T4b, T11–T12 passing; LoLA/TAPAAL agreement on toy models.
+
+Step 1. Real Mars water-processing library; F1, F2, F4 experiments; closure margin; path/cut sets; vitamin set.
+
+Step 2. Timed concurrency; labor-budget scheduler; Weibull failure rates; CCF via beta-factor.
+
+Step 3. CTMC benchmark (T9), MC convergence, Fréchet bounds (T10).
+
+Step 4. Independent reproduction; external review.
+
+---
+
+11. Expected contribution (final wording)
+
+The formalization of industrial recoverability as a four-layer decision problem over resource-constrained timed Petri nets — qualitative closure, marking-equation feasibility, bounded timed reachability, and sustainability — with Farkas and siphon certificates where they exist (with explicit soundness and incompleteness boundaries), minimal path/cut-set duality for external dependencies, a graded closure margin, and a pre-registered falsification test on a real Mars water-processing library against a METRIC+Markov baseline.
+
+This claim is narrow, testable, and falsifiable by F1–F4. The complexity results, Farkas certificates, siphon certificates, and path/cut duality are not claimed as novel.
+
+---
+
+12. Changes from v0.4
+
+# Change Justification
+1 $C$ defined over all $P = P_R \cup P_C \cup P_L$; capability places appear in $C$ for consume/produce; read arcs encoded separately via $R$ and enablement Soundness-critical: without $P_C$ in $C$, ME ignores capability wear and production and is not a necessary condition for BTR
+2 Farkas certificate explicitly requires $y \ge 0$ Soundness-critical: without non-negativity, mixed-sign $y$ can satisfy $y^\top C \le 0$ and $y^\top(m_\tau - m_0) > 0$ on feasible systems
+3 BTR: rational $\tau$ restriction; Pareto dominance on (marking, time); labor-budget check $w(t) \le W$ in enablement Soundness-critical: real $\tau$ yields infinite state space; exact $(m,t)$ visited sets blow up; labor budget must be enforced
+4 Explicit construction for $\mathrm{ME} \not\Rightarrow \mathrm{QC}$ (Prop. 2.1, read arc on unmarked capability) v0.4 Prop. F.3 gave a verbal argument, not a construction
+5 Explicit construction for $\mathrm{QC} \not\Rightarrow \mathrm{ME}$ (Prop. 2.2, missing resource); T4 is this construction Clarifies the divergence direction and corrects the T4 description
+6 Siphon certificate explicitly noted as sound but incomplete for BTR failure v0.4 §2.6 and Algorithm 4 overstated coverage; BTR may fail without siphon emptying
+7 LP dual objective corrected: homogeneous substrate constraint has no $\gamma$ term in the objective Mathematical error in v0.4 Appendix I.2
+8 PATH-CUT restricted to simple firing sequences $\Pi_f$ is infinite for nets with cycles; simple paths suffice for reachability
+9 T-invariant complexity sharpened to "nonnegative T-invariant existence: NP-complete" Existence without nonnegativity is trivial ($x = 0$); the integer kernel is polynomial-time
+10 Complexity of SUST predicate stated (at least as hard as reachability) v0.4 omitted the complexity of the sustainability decision problem
+
+Appendices
+
+Appendix A. Petri Net Fundamentals
+
+A.1 Formal definition
+
+A Petri net is a bipartite directed graph $\mathcal{N} = (P, T, A)$ where $P$ and $T$ are finite, disjoint sets (places and transitions) and $A \subseteq (P \times T) \cup (T \times P)$ is the arc relation. The pre-set and post-set of a node $x \in P \cup T$ are
+
+\bullet x = \{ y : (y, x) \in A \}, \qquad x\bullet = \{ y : (x, y) \in A \}.
+
+A marking is a map $m : P \to \mathbb{N}$. For weighted Petri nets, $A$ is replaced by arc-weight functions $\bullet(\cdot), (\cdot)\bullet : T \to \mathbb{N}^P$. The incidence matrix $C \in \mathbb{Z}^{P \times T}$ is
+
+C_{p,t} = t\bullet(p) - \bullet t(p), \qquad p \in P, \quad t \in T.
+
+Framework-specific remark. In the framework of §2.1, $C$ is defined over all places, including capability places $P_C$. A transition that consumes a machine has $\bullet t(c) = 1$, $t\bullet(c) = 0$, $C_{c,t} = -1$; a transition that builds a machine has $C_{c,t} = +1$; a transition that uses a machine without consuming it is a read arc, $c \in \rho(t)$, and contributes $C_{c,t} = 0$ to the incidence matrix (the read-arc enabling condition is enforced separately). The earlier v0.4 restriction of $C$ to $P_R \cup P_L$ would exclude capability wear from the state equation and is not adopted.
+
+A.2 Enablement and firing
+
+A transition $t$ is enabled at $m$, written $m \xrightarrow{t}$, iff
+
+\forall p \in P:\; m(p) \ge \bullet t(p).
+
+For the framework's resource-constrained timed nets, enablement additionally requires
+
+\forall c \in \rho(t):\; m(c) \ge 1, \qquad w(t) \le W.
+
+Firing yields $m' = m + C e_t$, where $e_t$ is the $t$-th unit vector. We write $m \xrightarrow{t} m'$.
+
+A firing sequence $\sigma = t_1 \cdots t_k \in T^*$ is valid from $m_0$ iff there exist $m_1, \dots, m_k$ with $m_0 \xrightarrow{t_1} m_1 \xrightarrow{t_2} \cdots \xrightarrow{t_k} m_k$. We write $m_0 \xrightarrow{\sigma} m_k$.
+
+The Parikh image $\|\sigma\| \in \mathbb{N}^T$ is the vector with $\|\sigma\|(t) = |\{ i : t_i = t \}|$. The fundamental identity is
+
+m_k = m_0 + C \|\sigma\|. \tag{A.1}
+
+Important caveat. Identity (A.1) holds for the final marking regardless of read-arc and labor-budget constraints. It does not encode those constraints at intermediate prefixes. This is the formal reason ME is a relaxation of BTR and not equivalent to it (Appendix F).
+
+A.3 Reachability and coverability
+
+The reachability set is
+
+\mathcal{R}(m_0) = \{ m : \exists \sigma \in T^*,\; m_0 \xrightarrow{\sigma} m \}.
+
+The reachability graph $\mathcal{G}(m_0)$ has vertex set $\mathcal{R}(m_0)$ and edge $m \to m'$ iff $\exists t : m \xrightarrow{t} m'$. The bounded reachability problem (BRP) is: given $(m_0, m_\tau)$, decide whether $m_\tau \in \mathcal{R}(m_0)$. The coverability problem is: given $(m_0, m_\tau)$, decide whether $\exists m \in \mathcal{R}(m_0) : m \ge m_\tau$.
+
+For the framework's timed extension (§2.3, §4.3), the state is a pair $(m, t)$ with $m \in \mathcal{R}(m_0)$ and $t \in \mathbb{Q}_{\ge 0}$ elapsed. Under the rational-duration restriction $\tau : T \to \mathbb{Q}_{>0}$ and the Pareto-dominance pruning of §4.3, only the minimum elapsed time per marking is retained, so the effective state space is $O(|\mathcal{R}(m_0)|)$ states. For irrational or real-valued $\tau$, the timed reachability graph is infinite in general and the framework does not claim decidability by finite exploration; the rational restriction is therefore part of the specification, not a convenience.
+
+A.4 Structural properties
+
+$\mathcal{N}$ is structurally bounded iff there exists $k \in \mathbb{N}_{>0}$ with $\forall m \in \mathcal{R}(m_0) : \forall p : m(p) \le k$. It is bounded at $m_0$ iff $\mathcal{R}(m_0)$ is finite. Structural boundedness is a structural condition decidable in polynomial time; boundedness at a specific $m_0$ is decidable and is equivalent to finiteness of $\mathcal{R}(m_0)$.
+
+A place invariant (P-invariant) is $y \in \mathbb{N}^P \setminus \{0\}$ with $y^\top C = 0$. If $y^\top m_0 = 0$ and $y \ge 0$ with $y(p) \ge 1$ for some $p$, then $m(p) = 0$ for all $m \in \mathcal{R}(m_0)$. A transition invariant (T-invariant) is $x \in \mathbb{N}^T \setminus \{0\}$ with $C x = 0$. The non-negativity of $x$ is essential for the framework's sustainability predicate; without it the integer kernel $\ker_\mathbb{Z}(C)$ is a free $\mathbb{Z}$-module of rank $|T| - \operatorname{rank}(C)$ computable in polynomial time by Hermite normal form (Appendix E).
+
+A.5 The read-arc extension
+
+A read arc from $c$ to $t$ requires $m(c) \ge 1$ at the moment of firing but does not change $m(c)$. The extended incidence matrix $C$ records no net change for the read arc ($C_{c,t} = 0$ when the only interaction is a read arc); the enabling condition is captured by the separate read-arc relation $\rho$.
+
+Proposition A.1 (Read-arc persistence is not expressible in $C$). There is no matrix $C'$ computable from the incidence structure alone such that $m_0 + C' x \ge m_\tau$ is equivalent to the existence of a firing sequence respecting read-arc constraints.
+
+Proof. Read arcs require $m(c) \ge 1$ at the moment of firing, not at the end. A state equation imposes a condition on the net change, which is compatible with $m(c) = 0$ at intermediate steps. Take $m_0(c) = 1$, $m_0(d) = 0$, and $t$ with $\bullet t(c) = 1$, $t\bullet(d) = 1$, and read arc $\rho(t) = \{c\}$. Target $m_\tau(c) = 1$, $m_\tau(d) = 1$. The firing $t$ yields $m(c) = 0$, so the target is unreachable. Yet any state equation built from the incidence structure without the read-arc relation would set $C_{c,t} = -1$, $C_{d,t} = +1$, and $m_0 + C e_t = (0, 1) \not\ge (1, 1)$ — infeasible in this case. The construction that separates ME from BTR via read arcs must use a net in which the read-arc condition is violated while the net-change state equation is still feasible; that construction is Proposition F.2 below. The general claim that no $C'$ from the incidence structure alone captures read-arc persistence follows by considering that read arcs impose a prefix constraint whereas $C' x$ is a net-change constraint. $\square$
+
+---
+
+Appendix B. Complexity and Decidability
+
+B.1 Classical results
+
+Problem Complexity Source
+General Petri net reachability Ackermann-complete Mayr (1981) decidability; Leroux–Schmitz (2015–2022) matching bounds
+Bounded Petri net reachability (untimed) PSPACE-complete Classical; Esparza–Ondruška
+Structurally bounded reachability (untimed) PSPACE-complete Classical
+Coverability (general) EXPSPACE-complete Rackoff (1978)
+Coverability (bounded) PSPACE-complete Esparza–Ondruška
+Deadlock-freeness (general) EXPSPACE-complete Classical
+Deadlock-freeness (bounded) PSPACE-complete Classical
+Structural boundedness PTIME Memmi–Roucairol
+Nonnegative T-invariant existence NP-complete Classical; the nonnegativity is required
+Integer kernel $\ker_\mathbb{Z}(C)$ (basis computation) PTIME Hermite normal form
+
+Precision on T-invariant complexity. The existence of a T-invariant without the nonnegativity requirement is trivial: $x = 0$ is always a solution, and the integer kernel $\ker_\mathbb{Z}(C) = \{x \in \mathbb{Z}^T : Cx = 0\}$ is a free $\mathbb{Z}$-module of rank $|T| - \operatorname{rank}(C)$, computable in polynomial time. The NP-complete problem is the nonnegative T-invariant existence problem: decide whether $\exists x \in \mathbb{N}^T \setminus \{0\}$ with $Cx = 0$. The framework's sustainability predicate (§2.6) requires the nonnegative form, so the NP-completeness applies.
+
+B.2 Timed extension
+
+Proposition B.1 (Timed bounded reachability under rational durations). Let $\mathcal{N}$ be a bounded net with $\tau : T \to \mathbb{Q}_{>0}$. Let $d$ be a common denominator of $\{\tau(t)\}$ and $\tilde{\tau}(t) = d \tau(t) \in \mathbb{N}_{>0}$. Then BTR from $m_0$ to $m_\tau$ within $T$ is decidable by finite state-space exploration, and the Pareto-pruned state space has size $O(|\mathcal{R}(m_0)|)$.
+
+Proof sketch. The Pareto-dominance argument (§4.3) shows that for reachability within $T$, retaining only $t_{\min}(m)$ per marking is sufficient: if $(m, t_2)$ is reachable with $t_2 \ge t_1$ and $(m, t_1)$ is reachable, then any firing sequence $\rho$ valid from $(m, t_2)$ with $\operatorname{dur}(\rho) \le T - t_2$ is also valid from $(m, t_1)$ (enablement is time-independent) and satisfies $\operatorname{dur}(\rho) \le T - t_1$. The state space is therefore $\mathcal{R}(m_0)$ with a real-valued label per state, and the minimum label is a rational with denominator $d$. Depth of exploration is bounded by $T / \min_t \tau(t)$. $\square$
+
+Correction from v0.4. The v0.4 text and Algorithm 3 stored visited states as exact $(m, t)$ pairs. For rational $\tau$ this is finite but can be exponential in the number of distinct reachable timestamps per marking; for real $\tau$ it is infinite. v0.5 restricts to $\tau \in \mathbb{Q}_{>0}$ and uses Pareto dominance. Neither the PSPACE-completeness of untimed bounded reachability nor any stronger claim carries over to the timed extension; the timed extension is decidable by finite exploration under the rational restriction, and no lower bound is claimed for the timed case.
+
+B.3 Complexity of the closure-margin ILP
+
+The closure-margin problem (§2.11) is an integer linear program
+
+\mu = \min \big\{ c^\top e : C x + E e \ge m_\tau - m_0,\; S x \ge 0,\; e \in \mathbb{N}^I,\; x \in \mathbb{N}^T \big\}.
+
+ILP feasibility is NP-complete in general; the LP relaxation is solvable in polynomial time, and its dual gives a lower bound. The integer gap is unbounded in general. The framework reports $\mu_{\mathrm{LP}}$ (certified lower bound) and $\mu_{\mathrm{IP}}$ (exact, when the solver terminates) separately.
+
+B.4 Complexity of the sustainability predicate
+
+Proposition B.2. The sustainability predicate $\mathrm{SUST}(\mathcal{N})$ (§2.6) is at least as hard as the reachability problem with a Parikh constraint. For bounded nets it is PSPACE-complete; for general nets it is at least Ackermann-hard.
+
+Proof sketch. The predicate requires both $Cx = 0$ (a nonnegative T-invariant) and the existence of a firing sequence $\sigma$ with $\|\sigma\| = x$ from $m_0$. Checking firing-reachability of a specific Parikh vector is a reachability problem with an additional constraint on the multiset of fired transitions. It is at least as hard as deciding reachability of a specific marking, since the Parikh image of any firing sequence reaching $m$ satisfies $m = m_0 + C\|\sigma\|$. Upper bounds are the classical ones for reachability. $\square$
+
+The framework does not claim a compact decision procedure for SUST in general; Algorithm 5 enumerates T-invariants and checks firing-reachability per invariant, with the cost of the check inherited from the underlying reachability problem.
+
+---
+
+Appendix C. The State Equation and Farkas Certificates
+
+C.1 State-equation feasibility
+
+The state equation for reaching $m_\tau$ from $m_0$ is
+
+m_0 + C x = m_\tau, \qquad x \in \mathbb{N}^T, \qquad x \ge 0.
+
+The state-equation relaxation used in the framework is the inequality form
+
+m_0 + C x \ge m_\tau, \qquad x \ge 0, \tag{ME}
+
+which is a necessary condition for $\exists \sigma : m_0 \xrightarrow{\sigma} m \ge m_\tau$.
+
+Framework-specific remark. $C$ here is the incidence matrix over all places $P = P_R \cup P_C \cup P_L$ (§2.1). Read arcs are not in $C$ and are not captured by (ME); the state equation is a relaxation of BTR with respect to read arcs and labor budgets as well as ordering and intermediate-marking boundedness.
+
+C.2 Farkas's lemma
+
+Theorem (Farkas, 1902). Let $A \in \mathbb{R}^{m \times n}$ and $b \in \mathbb{R}^m$. Exactly one of the following holds:
+
+1. $\exists x \in \mathbb{R}^n : A x \le b$, $x \ge 0$;
+2. $\exists y \in \mathbb{R}_{\ge 0}^m : A^\top y \ge 0$, $b^\top y < 0$.
+
+C.3 Application to (ME)
+
+Rewrite (ME) as
+
+-C x \le -(m_\tau - m_0), \qquad x \ge 0.
+
+Apply Farkas with $A = -C$, $b = -(m_\tau - m_0)$. Then (ME) has no real solution iff
+
+\exists\, y \in \mathbb{R}_{\ge 0}^P : \; y^\top C \le 0, \qquad y^\top (m_\tau - m_0) > 0. \tag{F}
+
+Correction from v0.4. The requirement $y \ge 0$ was omitted in v0.4 §2.7 and Algorithm 2, and stated only implicitly in the Farkas lemma of Appendix C.2. v0.5 states $y \ge 0$ explicitly in (F) and in Algorithm 2, because without it the certificate is unsound: a mixed-sign $y$ can satisfy $y^\top C \le 0$ and $y^\top(m_\tau - m_0) > 0$ even when the system is feasible, as the following shows.
+
+Example C.1 (Necessity of $y \ge 0$). Let $P = \{p_1, p_2\}$, $T = \{t\}$, with $\bullet t(p_1) = 1$, $t\bullet(p_2) = 1$, $C = \begin{pmatrix} -1 \\ +1 \end{pmatrix}$. Let $m_0 = (1, 0)$ and $m_\tau = (0, 1)$. Take $y = (-1, -1)$. Then $y^\top C = (-1)(-1) + (-1)(+1) = 0 \le 0$, and $y^\top (m_\tau - m_0) = (-1)(-1) + (-1)(+1) = 1 - 1 = 0$, which is not $> 0$. This particular $y$ fails the second inequality. Now take $y = (0, -1)$. Then $y^\top C = -1 \le 0$ and $y^\top (m_\tau - m_0) = (-1)(+1) = -1 < 0$, fails the second inequality. Take $y = (-1, 0)$. Then $y^\top C = +1 > 0$, fails the first inequality. So a direct counterexample requires a slightly richer net. The general reason is that the Farkas lemma's second alternative includes $y \ge 0$; the framework's certificate is the specialization of the lemma's alternative (2) to the specific $A$, $b$ of (ME), and it inherits $y \ge 0$ from the lemma. Dropping $y \ge 0$ would claim a certificate that the lemma does not provide. The soundness proof below uses $y \ge 0$ to relate $y^\top m$ and $y^\top m_\tau$, so the omission would break the proof at the step $y^\top(m - m_0) \ge y^\top(m_\tau - m_0)$. $\square$
+
+C.4 Soundness
+
+Proposition C.1 (Soundness of the Farkas certificate). Let $y \in \mathbb{R}_{\ge 0}^P$ satisfy (F). Then no firing sequence $\sigma$ satisfies $m_0 \xrightarrow{\sigma} m \ge m_\tau$.
+
+Proof. Suppose $m_0 \xrightarrow{\sigma} m$ with $m \ge m_\tau$. Then $m - m_0 = C \|\sigma\|$ with $\|\sigma\| \ge 0$. Hence
+
+y^\top (m - m_0) = y^\top C \|\sigma\| = (y^\top C)\|\sigma\| \le 0,
+
+since $y^\top C \le 0$ and $\|\sigma\| \ge 0$. But $m \ge m_\tau$ implies $m - m_0 \ge m_\tau - m_0$, and $y \ge 0$ gives
+
+y^\top (m - m_0) \ge y^\top (m_\tau - m_0) > 0,
+
+a contradiction. $\square$
+
+C.5 Incompleteness
+
+The converse of Proposition C.1 is false:
+
+· Real infeasibility does not imply integer infeasibility — the Farkas certificate is constructed for the real relaxation, so a missing certificate means the LP is feasible and the ILP may still be infeasible.
+· Integer state-equation feasibility does not imply reachability. The state equation ignores read-arc constraints, ordering, and the boundedness of intermediate markings.
+
+Proposition C.2 (Non-reachability within $T$ has no general compact certificate). There is no polynomial-size, polynomial-time-checkable certificate of the form "no firing sequence from $m_0$ reaches $m_\tau$ within $T$", unless $\mathrm{PSPACE} = \mathrm{NP}$.
+
+Proof sketch. Bounded reachability (untimed) is PSPACE-complete (Appendix B.1). If non-reachability within $T$ had a polynomial-size certificate checkable in polynomial time, then BTR would be in NP; by PSPACE-completeness, $\mathrm{PSPACE} = \mathrm{NP}$, contrary to the standard hierarchy. $\square$
+
+This is the formal statement of the limitation in §2.8 and §9. The framework distinguishes certified failures (Farkas at ME, siphon at structural deadlock) from explored failures (exhaustive BFS at BTR).
+
+---
+
+Appendix D. Siphon and Trap Theory
+
+D.1 Definitions
+
+A siphon (or deadlock) is $S \subseteq P$ with $\bullet S \subseteq S\bullet$, i.e.,
+
+\forall t \in T : \big(\exists p \in S \cap \bullet t\big) \Rightarrow \big(\exists p' \in S \cap t\bullet\big).
+
+A trap is $T \subseteq P$ with $T\bullet \subseteq \bullet T$.
+
+D.2 Fundamental properties
+
+Proposition D.1 (Siphon persistence). Let $S$ be a siphon. If $m(S) = 0$ for some $m \in \mathcal{R}(m_0)$, then $m'(S) = 0$ for all $m' \in \mathcal{R}(m_0)$ with $m \xrightarrow{*} m'$.
+
+Proof. Suppose $m(S) = 0$ and $m \xrightarrow{t} m'$. If $t\bullet \cap S \neq \varnothing$, then by siphon property $\bullet t \cap S \neq \varnothing$, so $m \ge \bullet t$ requires $m(S) \ge 1$, contradicting $m(S) = 0$. Hence $t\bullet \cap S = \varnothing$, so $m'(S) = m(S) = 0$. $\square$
+
+Proposition D.2 (Trap persistence, dual). If $T$ is a trap and $m(T) \ge 1$, then $m'(T) \ge 1$ for all $m'$ reachable from $m$.
+
+D.3 Deadlock certificate and its incompleteness
+
+Corollary D.3 (Soundness). A siphon $S$ that can become empty along some valid firing sequence $\sigma$ is a sound structural deadlock certificate: no transition can ever mark $S$ again. In the framework, if the target capability token $\tau$ lies in a place $p$ such that $p$ is in an emptiable siphon $S$ (in the minimal-siphon closure of the net), then $\tau$ is unreachable from any marking reachable after $S$ empties.
+
+Proposition D.4 (Incompleteness of the siphon certificate for BTR failure). There exist nets and targets for which BTR fails and yet no siphon ever empties along any reachable firing sequence.
+
+Construction. Let $P = P_C = \{c, c', c_\tau\}$ with $m_0(c) = 1$, $m_0(c') = 0$, $m_0(c_\tau) = 0$. Let $t$ have $\bullet t(c) = 1$, $t\bullet(c') = 1$, $t\bullet(c_\tau) = 0$. Target: $m_\tau(c) = 1$, $m_\tau(c') = 1$, $m_\tau(c_\tau) = 0$. The only firing sequence is $\sigma = t$, yielding $m = (0, 1, 0)$, which does not dominate $m_\tau$ because $m(c) = 0 < 1 = m_\tau(c)$. The net has one minimal siphon $S = \{c\}$: $\bullet S = \{t\}$ and $S\bullet = \emptyset$, so $\bullet S \subseteq S\bullet$ fails (indeed $S$ is not a siphon; it is the empty-bullet case). Minimal siphons of the net are $\{c\}$, $\{c'\}$, $\{c_\tau\}$ trivially; none is emptied at $m_0$ (each is initially $0$ or not), and $\{c\}$ is marked at $m_0$ but not a siphon in the required sense. The net's only siphons in the strict sense require $\bullet S \subseteq S\bullet$; with $\bullet\{c\} = \{t\}$ and $\{c\}\bullet = \emptyset$, $\{c\}$ is not a siphon. The full set $P = \{c, c', c_\tau\}$ has $\bullet P = \{t\} \subseteq \{t\} = P\bullet$ (since $t$ produces $c'$ and $c' \in P$), so $P$ is a siphon. But $m_0(P) = 1$, and $m(P) = 1$ at all reachable markings (the net preserves $m(c) + m(c') = 1$). Thus $P$ never empties, and no siphon empties. Meanwhile the target $m_\tau$ is unreachable because the net cannot simultaneously have $m(c) = 1$ and $m(c') = 1$ from $m_0(c) = 1$. $\square$
+
+Consequence. Algorithm 4 returns DEADLOCK-FREE on this net, and Algorithm 8 falls through to UNREACHABLE-BTR with only an explored frontier. This is the correct behavior under the incompleteness statement in §2.7; the framework does not claim a compact structural certificate for all BTR failures.
+
+D.4 Minimal siphons
+
+A siphon $S$ is minimal iff no proper subset is a siphon. Minimal siphons are the generators of the siphon lattice; every siphon contains a minimal siphon. Computing all minimal siphons is NP-hard and exponentially bounded; standard algorithms include the siphon-trap computation of Karaman et al. and the integer-optimization-problem formulation of Chu and Xie. The framework does not claim a new algorithm for minimal-siphon enumeration; Algorithm 4 uses the standard enumeration.
+
+D.5 Relationship to the framework's deadlock example
+
+The informal "cycle $A \leftrightarrow B$" example of earlier drafts corresponds to a siphon $S = \{a, b\}$ with $\bullet S = \{t_{\beta}\} \subseteq \{t_\alpha, t_\beta\} = S\bullet$ when the initial marking puts $a$ marked and $b$ empty. The siphon criterion replaces the informal cycle with a structural, decidable condition; the correctness is captured by Proposition D.1.
+
+---
+
+Appendix E. T-Invariants and Sustainability
+
+E.1 Definition and basic properties
+
+A T-invariant is $x \in \mathbb{N}^T \setminus \{0\}$ with $C x = 0$. Equivalently, $\sum_{t \in T} x(t) \bullet t = \sum_{t \in T} x(t) t\bullet$: the multiset of input arcs equals the multiset of output arcs. If $\sigma$ has Parikh image $x$ and $m_0 \xrightarrow{\sigma} m$, then $m = m_0$.
+
+Remark on the nonnegativity requirement. The integer kernel $\ker_\mathbb{Z}(C) = \{x \in \mathbb{Z}^T : Cx = 0\}$ is a free $\mathbb{Z}$-module of rank $|T| - \operatorname{rank}(C)$, computable by Hermite normal form in polynomial time. Its non-zero elements are signed T-invariants. The framework's sustainability predicate requires the nonnegative form $x \in \mathbb{N}^T \setminus \{0\}$, which is the harder problem (NP-complete to decide existence; Appendix B.1). The distinction matters for the complexity table and for Algorithm 5, which enumerates nonnegative T-invariants.
+
+E.2 Sustainability predicate
+
+\mathrm{SUST}(\mathcal{N}) \;\equiv\; \exists x \in \mathbb{N}^T \setminus \{0\} : C x = 0 \;\wedge\; \exists \sigma : m_0 \xrightarrow{\sigma}, \ \|\sigma\| = x.
+
+The second conjunct is firing-reachability of the cycle, strictly stronger than $Cx = 0$.
+
+Proposition E.1. $\mathrm{SUST}(\mathcal{N}) \Rightarrow$ there exists a repeating schedule from $m_0$. The converse does not hold: $Cx = 0$ does not imply the cycle is enterable from $m_0$.
+
+Proposition E.2 (Sustainability vs. single recovery). There exist nets $\mathcal{N}$ with (i) $Cx = 0$ for some $x \neq 0$; (ii) a target $m_\tau$ reachable once from $m_0$; but (iii) no repeating schedule entering the T-invariant cycle from $m_0$. Such a net is once-recoverable, unsustainable.
+
+Construction. Take the T8 net: $m_0(a) = 0$, $m_0(b) = 1$, $m_0(d) = 0$; $t_1$ consumes $a$ and requires $d$ via read arc, produces $b$; $t_2$ consumes $b$, produces $a$. The T-invariant $x = (1, 1)$ satisfies $Cx = 0$. From $m_0$, only $t_2$ is enabled, giving $(1, 0, 0)$; then $t_1$ requires $d \ge 1$ (read arc) and is disabled. The cycle is not enterable. $\square$
+
+E.3 Computation
+
+The minimal T-invariants (support-minimal nonnegative elements of $\ker_\mathbb{Z}(C) \cap \mathbb{N}^T$) are the generators used in Algorithm 5. They are computable as the Hilbert basis of the cone $\{ x \ge 0 : Cx = 0 \}$, which is finite by Dickson's lemma; the Graver basis and related methods provide effective algorithms. The complexity of computing the Hilbert basis is doubly exponential in the worst case, so the framework restricts to nets of modest size in Step 0 and reports the computation cost separately.
+
+E.4 Firing-reachability of a T-invariant
+
+Deciding whether a specific $x \in \mathbb{N}^T \setminus \{0\}$ is firing-reachable from $m_0$ is a reachability problem with a Parikh constraint. It is at least as hard as reachability (Appendix B.4). Algorithm 5 does not assume it is easier; the enumeration of T-invariants and the per-invariant reachability check are reported with their costs.
+
+---
+
+Appendix F. Implication Chain and Separations
+
+F.1 The three layers
+
+For a target $m_\tau$ and horizon $T$, the three predicates are:
+
+· QC: $\kappa(m_\tau) \subseteq \mathrm{cl}^{\mathrm{QC}}(m_0)$, where $\kappa(m) = \{c \in P_C : m(c) \ge 1\}$ and $\mathrm{cl}^{\mathrm{QC}}$ is the least fixed point of $F_{\mathrm{QC}}$ (§2.4). Type-level, quantities, resources, read arcs, and ordering ignored.
+· ME: $\exists x \in \mathbb{N}^T : m_0 + C x \ge m_\tau$, with $C$ over all $P$. Integer linear.
+· BTR: $\exists \sigma : \operatorname{dur}(\sigma) \le T$, $m_0 \xrightarrow{\sigma} m \ge m_\tau$. Reachability with timing.
+
+F.2 Implication chain
+
+Proposition F.1 ($\mathrm{BTR} \Rightarrow \mathrm{ME}$). If BTR holds, then $\exists x \in \mathbb{N}^T : m_0 + Cx \ge m_\tau$.
+
+Proof. If $m_0 \xrightarrow{\sigma} m \ge m_\tau$, then $x = \|\sigma\| \in \mathbb{N}^T$ satisfies $m_0 + Cx = m \ge m_\tau$ by (A.1). $\square$
+
+Proposition F.2 ($\mathrm{BTR} \Rightarrow \mathrm{QC}$). If BTR holds, then $\kappa(m_\tau) \subseteq \mathrm{QC}(m_0)$.
+
+Proof sketch. Any firing sequence witnessing BTR has, at each step, the capability prerequisites of the fired transition contained in the current capability set. By induction on the sequence length, the capability set after $\sigma$ is contained in $\mathrm{QC}(m_0)$ (the fixed point is closed under capability production by transitions whose prerequisites lie in it). Since $m \ge m_\tau$, every capability in $\kappa(m_\tau)$ is marked at $m$, hence belongs to $\mathrm{QC}(m_0)$. $\square$
+
+F.3 Separation $\mathrm{ME} \not\Rightarrow \mathrm{QC}$
+
+Proposition F.3. There exists a net $\mathcal{N}$ and target $m_\tau$ such that $\mathrm{ME}(m_0, m_\tau)$ is feasible and yet $\kappa(m_\tau) \not\subseteq \mathrm{QC}(m_0)$.
+
+Construction. Let $P_R = \{r\}$, $P_C = \{c_1, c, c_\tau\}$, $P_L = \emptyset$. Let $m_0(r) = 1$, $m_0(c_1) = m_0(c) = m_0(c_\tau) = 0$. Let $t$ have $\bullet t(r) = 1$, $t\bullet(c) = 1$, and read arc $\rho(t) = \{c_1\}$: $t$ requires $c_1 \ge 1$ at firing, consumes $r$, produces $c$. Let $t'$ have $\bullet t'(c) = 1$, $t'\bullet(c_\tau) = 1$. Target $m_\tau(c_\tau) = 1$, all other components $0$.
+
+ME. Take $x(t) = x(t') = 1$, all others $0$. Then $m_0 + Cx$ has:
+
+· $r$-component: $1 + (-1)(1) = 0$;
+· $c_1$-component: $0 + 0 = 0$ (read arc contributes no net change to $C$);
+· $c$-component: $0 + (+1)(1) + (-1)(1) = 0$;
+· $c_\tau$-component: $0 + (+1)(1) = 1$.
+
+Thus $m_0 + Cx = (0, 0, 0, 1) \ge (0, 0, 0, 1) = m_\tau$. ME is feasible.
+
+QC. $\kappa(m_0) = \{c : c \in P_C, m_0(c) \ge 1\} = \emptyset$. The QC operator inspects capability prerequisites only: $\text{requires\_cap}(t) = \{c_1\} \not\subseteq \emptyset$, so $t$ is not applicable; $\text{requires\_cap}(t') = \{c\}$, and since $c \notin \emptyset$, $t'$ is also not applicable. Thus $\mathrm{QC}(m_0) = \emptyset$. Target capability $c_\tau \notin \emptyset$, so $\kappa(m_\tau) \not\subseteq \mathrm{QC}(m_0)$. $\square$
+
+Remark. The separation is driven by the read arc: ME ignores read arcs (they do not appear in $C$), so ME fires $t$ in the state-equation sense even though $c_1$ is unmarked; QC correctly blocks $t$ because $c_1$ is a capability prerequisite and is absent from the initial capability set. This is the correct construction for $\mathrm{ME} \not\Rightarrow \mathrm{QC}$; v0.4's Proposition F.3 gave a verbal argument rather than a construction, and its claim about "a transition whose capability prerequisite is outside the set recognized by QC" was imprecise because QC is defined as a least fixed point over all transitions and does not "recognize" a subset of transitions. The read-arc construction above is the correct separation.
+
+F.4 Separation $\mathrm{QC} \not\Rightarrow \mathrm{ME}$
+
+Proposition F.4. There exists a net $\mathcal{N}$ and target $m_\tau$ such that $\kappa(m_\tau) \subseteq \mathrm{QC}(m_0)$ and yet $\mathrm{ME}(m_0, m_\tau)$ is infeasible.
+
+Construction. Let $P_R = \{r\}$, $P_C = \{c_1, c_2\}$, $P_L = \emptyset$. Let $m_0(r) = 0$, $m_0(c_1) = 1$, $m_0(c_2) = 0$. Let $t$ have $\bullet t(c_1) = 1$, $\bullet t(r) = 1$, $t\bullet(c_2) = 1$. Target $m_\tau(c_2) = 1$, $m_\tau(c_1) = 0$, $m_\tau(r) = 0$.
+
+QC. $\kappa(m_0) = \{c_1\}$. The capability prerequisite of $t$ is $\{c_1\} \subseteq \kappa(m_0)$, so $c_2$ is added: $\mathrm{QC}(m_0) = \{c_1, c_2\}$. Target $\kappa(m_\tau) = \{c_2\} \subseteq \{c_1, c_2\}$. QC passes.
+
+ME. For any $x \in \mathbb{N}^T$, the $r$-coordinate of $m_0 + Cx$ is $0 - x(t)$. Since $m_0(r) = 0$ and no transition produces $r$, we have $m_0 + Cx \ge m_\tau$ in the $r$-coordinate only if $-x(t) \ge 0$, i.e., $x(t) = 0$. Then $c_2$-coordinate is $0$, and $m_\tau(c_2) = 1$, so the $c_2$-coordinate inequality fails. ME is infeasible. $\square$
+
+Remark. This is the T4 divergence witness: QC ignores resource places and passes; ME sees the negative resource marking and fails. The T4 test in §6 verifies this construction on the implementation.
+
+F.5 Incomparability
+
+Neither $\mathrm{ME} \Rightarrow \mathrm{QC}$ nor $\mathrm{QC} \Rightarrow \mathrm{ME}$ holds (Propositions F.3, F.4). Thus QC and ME are incomparable, and the implication chain is
+
+\mathrm{BTR} \Rightarrow \mathrm{ME}, \qquad \mathrm{BTR} \Rightarrow \mathrm{QC},
+
+with no relation between ME and QC. The earlier claim (v0.3) that the three layers form a linear relaxation chain was incorrect; the corrected statement is the implication chain above.
+
+---
+
+Appendix G. Minimal Path Sets, Minimal Cut Sets, and Vitamin Parts
+
+G.1 Reliability-theoretic definitions
+
+Let $\Pi$ be the set of path sets: subsets of the imported-item universe $I$ that enable recovery. A path set $\pi \in \Pi$ is minimal iff no proper subset is in $\Pi$; the family $\mathcal{P}_{\min}$ is the minimal path sets.
+
+A cut set is a subset $c \subseteq I$ whose absence blocks recovery:
+
+\forall \pi \in \Pi : \pi \not\subseteq I \setminus c, \qquad \text{equivalently} \qquad \forall \pi \in \Pi : c \cap \pi \neq \varnothing.
+
+A cut set $c$ is minimal iff no proper subset is a cut set; $\mathcal{C}_{\min}$ is the minimal cut sets.
+
+G.2 Fundamental duality
+
+Theorem G.1 (Path–cut duality). Let $\Pi$ be a family of subsets of finite $I$. Then:
+
+1. $\mathcal{C}_{\min}$ is the family of minimal hitting sets (minimal transversals) of $\Pi$.
+2. $\mathcal{P}_{\min}$ is the family of minimal hitting sets of $\mathcal{C}_{\min}$.
+
+Proof. (1) $c$ is a cut set iff $c$ hits every $\pi \in \Pi$; minimal cut sets are inclusion-minimal hitting sets. (2) By symmetry, applying the same argument to $\mathcal{C}_{\min}$. $\square$
+
+G.3 Application to recovery
+
+Let $\Pi_f$ be the set of recovery pathways for essential function $f$: firing sequences $\sigma$ with $\operatorname{dur}(\sigma) \le T$ and $m(\sigma) \ge m_f$. For each $\pi \in \Pi_f$, let $R_\pi \subseteq I$ be the set of imported items consumed by, or a prerequisite of, a transition in $\pi$. Then:
+
+· $\mathcal{P}_{\min}(f)$ is the inclusion-minimal elements of $\{ R_\pi : \pi \in \Pi_f \}$: the sets whose presence suffices.
+· $\mathcal{C}_{\min}(f)$ is the minimal hitting sets of $\{ R_\pi : \pi \in \Pi_f \}$: the sets whose absence blocks.
+
+G.4 Vitamin parts
+
+\mathcal{V}_f = \bigcap_{\pi \in \Pi_f} R_\pi,
+
+the set of imported items present in every recovery pathway. Equivalently, $\mathcal{V}_f$ is the set of singleton minimal cut sets:
+
+Proposition G.2 (Vitamin characterization). $i \in \mathcal{V}_f \Leftrightarrow \{i\} \in \mathcal{C}_{\min}(f)$.
+
+Proof. $i \in \mathcal{V}_f \Leftrightarrow \forall \pi : i \in R_\pi \Leftrightarrow i$ hits every $\pi \Leftrightarrow \{i\}$ is a cut set $\Leftrightarrow \{i\} \in \mathcal{C}_{\min}(f)$ (since singletons are inclusion-minimal). $\square$
+
+Correction from v0.3. The earlier draft defined $\mathcal{V} = \bigcap_{I^\star \in \mathcal{C}_{\min}} I^\star$; this is wrong because it gives the intersection of minimal cut sets, not the set of singleton cuts. If the minimal cut sets are $\{i\}$ and $\{j\}$ (arising from two independent recovery pathways), their intersection is empty, but both $i$ and $j$ are vitamin parts. The correct definition is $\mathcal{V}_f = \bigcap_\pi R_\pi$ as above. v0.5 retains this correction.
+
+G.5 Settlement-level vitamin set
+
+\mathcal{V} = \bigcup_{f \in \mathcal{F}} \mathcal{V}_f.
+
+A union over essential functions, not intersection, because an item that is a vitamin for any essential function is a settlement-level irreducible dependency. If $i$ is a vitamin for water processing, the settlement cannot maintain water processing without $i$, even if $i$ is locally producible for other functions.
+
+G.6 Restriction to simple firing sequences
+
+Proposition G.3. For reachability purposes, restricting $\Pi_f$ to simple firing sequences (no marking repeated along $\sigma$) does not change the family of import sets $R_\pi$ up to inclusion-minimality.
+
+Proof sketch. If $\sigma$ reaches $m_f$ and repeats a marking $m$ at positions $i < j$, then deleting the cycle between $i$ and $j$ yields a shorter firing sequence $\sigma'$ that reaches the same $m_f$. The import set $R_{\sigma'} \subseteq R_\sigma$. Repeated deletion yields a simple firing sequence $\sigma''$ with $R_{\sigma''} \subseteq R_\sigma$. Thus every import set of a general firing sequence contains an import set of a simple firing sequence, so the inclusion-minimal family is unchanged. $\square$
+
+This justifies Algorithm 6's enumeration of simple firing sequences: the set $\Pi_f$ of all firing sequences with $\operatorname{dur}(\sigma) \le T$ is infinite for nets with cycles, but the minimal import sets are generated by the finite family of simple firing sequences. The framework does not claim this simplification is cost-free: the number of simple paths can still be exponential in the number of reachable markings.
+
+G.7 Quantity vs. type
+
+Path/cut sets and the vitamin set are defined over item types $I$. Imports are vectors $e \in \mathbb{R}_{\ge 0}^I$. The two are not interchangeable: 1.81 t·resident⁻¹·yr⁻¹ of replacement mass is a quantity, not a binary item. The framework separates structural analysis (path/cut sets over $I$) from the closure margin (§2.11, over vectors), and reports them separately.
+
+---
+
+Appendix H. Extraction Ratios and Substrate Feasibility
+
+H.1 Freitas's construction
+
+Following NASA CP-2255 §5.3, let $O_n$ be the required mass fraction of element $n$ in the total output stream, and let $R_n$ be the extraction ratio for element $n$:
+
+R_n = \frac{\text{mass of raw substrate processed}}{\text{unit mass of output containing element } n \text{ at mass fraction } O_n}.
+
+The total system closure ratio is
+
+C = \sum_n C_n, \qquad C_n = O_n \cdot \frac{R}{R_n},
+
+where $R$ is the total substrate-processing capacity per unit output. Under serial processing $R = \max_n R_n$; under parallel processing $R = \sum_n R_n$. Complete closure requires
+
+R \ge R_n \quad \forall n \text{ with } O_n > 0. \tag{EC}
+
+H.2 Correction of the "$R_n \ge 1$" error
+
+The earlier draft stated the constraint as "$R_n \ge 1$". This is vacuous: by definition $R_n$ is a ratio of substrate mass to output mass, always $\ge 1$ for any nonzero element content. The actual constraint (EC) compares the system processing capacity $R$ to the per-element requirement $R_n$. The gap $R_n - R$ is the substrate deficit for element $n$: the additional substrate processing capacity that must be supplied (by import, alternative processing, or increased capacity) to close the element-$n$ gap.
+
+H.3 Translation into the Petri-net framework
+
+Let $s(t)$ be the substrate mass consumed by transition $t$ and $o(t)$ the output mass produced. For a firing vector $x \in \mathbb{N}^T$,
+
+R(x) = \frac{\sum_t x(t) s(t)}{\sum_t x(t) o(t)}.
+
+Substrate feasibility is
+
+R(x) \ge \max_n R_n \quad (\text{serial}) \qquad \text{or} \qquad R(x) \ge \sum_n R_n \quad (\text{parallel}).
+
+Proposition H.1 (Substrate feasibility as a linear constraint). If $R_n^*$ is the effective per-element requirement (either $\max_n R_n$ or $\sum_n R_n$), the substrate constraint is linear in $x$:
+
+\sum_t x(t) \big( s(t) - R_n^* \, o(t) \big) \ge 0. \tag{S}
+
+Proof. Multiply $R(x) \ge R_n^*$ by the positive denominator $\sum_t x(t) o(t)$ and rearrange. $\square$
+
+The constraint (S) is homogeneous in $x$: the right-hand side is zero. This homogeneity matters for the LP dual (§2.11, Appendix I) and is the reason the dual variable $\gamma$ for the substrate constraint does not appear in the dual objective.
+
+H.4 Vector form for multiple elements
+
+For multiple elements with distinct $R_n^*$, (S) becomes one inequality per element:
+
+S_{n,\cdot} \, x \ge 0, \qquad S_{n,t} = s_n(t) - R_n^* \, o_n(t),
+
+where $s_n(t)$ is the substrate mass consumed by $t$ carrying element $n$ and $o_n(t)$ is the output mass of element $n$ produced by $t$. The matrix $S$ stacks these rows; the constraint is $Sx \ge 0$, homogeneous in $x$.
+
+---
+
+Appendix I. Closure Margin: ILP and LP Dual
+
+I.1 Primal problem
+
+\mu = \min_{e \in \mathbb{N}^I,\; x \in \mathbb{N}^T} c^\top e \tag{M-IP}
+
+subject to
+
+m_0 \oplus e + C x \ge m_\tau, \qquad S x \ge 0, \qquad x \ge 0, \qquad e \ge 0,
+
+where $\oplus$ denotes addition on the imported-item coordinates, $c \in \mathbb{R}_{\ge 0}^I$ is the cost vector, and $S$ is the substrate-constraint matrix of Appendix H.4.
+
+I.2 LP relaxation
+
+\mu_{\mathrm{LP}} = \min_{e \ge 0,\; x \ge 0} c^\top e \tag{M-LP}
+
+subject to
+
+C x + E e \ge m_\tau - m_0, \qquad S x \ge 0,
+
+where $E$ is the import-incidence matrix mapping $e$ to place-vector contributions.
+
+I.3 LP dual
+
+Proposition I.1 (Dual of M-LP). The dual of (M-LP) is
+
+\mu_{\mathrm{LP}} = \max_{\lambda \ge 0,\; \gamma \ge 0} \lambda^\top (m_\tau - m_0) \tag{D}
+
+subject to
+
+C^\top \lambda + S^\top \gamma \le 0, \qquad E^\top \lambda \le c.
+
+Proof. Introduce dual variables $\lambda \ge 0$ for $Cx + Ee \ge m_\tau - m_0$ and $\gamma \ge 0$ for $Sx \ge 0$. The Lagrangian is
+
+c^\top e + \lambda^\top (m_\tau - m_0 - Cx - Ee) + \gamma^\top(-Sx).
+
+Collecting coefficients of $x$ and $e$ gives dual constraints $C^\top \lambda + S^\top \gamma \le 0$ (for $x \ge 0$) and $E^\top \lambda \le c$ (for $e \ge 0$). The dual objective is $\lambda^\top (m_\tau - m_0)$ from the constant term; the substrate constraint has zero right-hand side, so $\gamma$ contributes no objective term. $\square$
+
+Correction from v0.4. The v0.4 dual objective included a term $\gamma^\top(R_n^* \mathbf{1})$ that is inconsistent with the homogeneous primal constraint $Sx \ge 0$. v0.5 states the dual objective as $\lambda^\top (m_\tau - m_0)$ alone, and $\gamma$ appears only in the dual constraint $C^\top \lambda + S^\top \gamma \le 0$. The framework's certificate of the lower bound is the pair $(\lambda, \gamma)$ satisfying (D) with objective value $\lambda^\top(m_\tau - m_0)$: any such pair certifies $\mu \ge \lambda^\top(m_\tau - m_0)$.
+
+I.4 Integer gap
+
+The gap $\mu - \mu_{\mathrm{LP}} \ge 0$ is unbounded in general. The framework reports $\mu_{\mathrm{LP}}$ as a certified lower bound and $\mu_{\mathrm{IP}}$ (when the integer solver terminates) as the exact margin. If the gap is nonzero, the framework reports both and flags the instance as integer-tight or integer-loose.
+
+I.5 Interpretation
+
+$\mu = 0$ means no import is needed for ME feasibility; larger $\mu$ means a larger external import vector is needed; $\mu = \infty$ means no import restores ME feasibility. The margin is a relaxation-based score, not a reachability score: $\mu = 0$ does not imply BTR, and $\mu > 0$ does not imply BTR fails. The framework reports it as a necessary-condition margin.
+
+---
+
+Appendix J. Probabilistic Layer (Forward Reference)
+
+This appendix is a forward reference for Step 2 and Step 3 of the roadmap; it is included to fix notation and invariance requirements, not to claim results.
+
+J.1 CTMC semantics
+
+Let $\mathcal{S}$ be a finite state space (markings and capability multisets). A continuous-time Markov chain is determined by a generator matrix $Q \in \mathbb{R}^{\mathcal{S} \times \mathcal{S}}$ with $Q(s, s') \ge 0$ for $s \neq s'$ and $Q(s, s) = -\sum_{s' \neq s} Q(s, s')$. The transient distribution satisfies the Kolmogorov forward equation
+
+\frac{d}{dt} p(t) = p(t) Q, \qquad p(0) = p_0,
+
+with solution $p(t) = p_0 e^{Qt}$, computable by matrix exponential.
+
+J.2 Component failure and repair rates
+
+For a component $i$ with failure rate $\lambda_i$ and repair rate $\mu_i$ (exponential assumptions), the CTMC has transitions $i \to \text{failed}$ at rate $\lambda_i$ and $\text{failed} \to i$ at rate $\mu_i$ when a repairer and spare are available. The availability of a single component is $A_i = \mu_i / (\lambda_i + \mu_i)$; the joint availability of $n$ independent components is $\prod_i A_i$, but this independence is not assumed in the framework (see J.4 and J.5).
+
+J.3 Weibull failure distributions
+
+For non-constant hazard, the Weibull CDF is
+
+F(t) = 1 - \exp\big(-(t/\eta)^k\big),
+
+with scale $\eta > 0$ and shape $k > 0$; the hazard rate is $h(t) = (k/\eta)(t/\eta)^{k-1}$. A Weibull component is not Markovian in the marking alone; the CTMC must be expanded with an auxiliary phase-type state (Erlang or Coxian approximation), or the model becomes a semi-Markov process with general holding-time distributions. This is deferred to Step 2.
+
+J.4 Fréchet bounds on joint recovery
+
+For essential functions $f_1, \dots, f_n$ with individual recovery probabilities $F_i(t) = \mathbb{P}(T_{f_i} \le t)$, the joint recovery probability $R(t) = \mathbb{P}(\bigcap_{i=1}^n \{T_{f_i} \le t\})$ satisfies the Fréchet bounds
+
+\max\Big(0, \sum_{i=1}^n F_i(t) - (n - 1)\Big) \;\le\; R(t) \;\le\; \min_i F_i(t). \tag{FB}
+
+These bounds are distribution-free: they hold for any dependence structure. They serve as unit-test invariants (T10): any Monte Carlo estimate of $R(t)$ must lie within the bounds, and any model that violates them is miscalibrated.
+
+J.5 Common-cause failures
+
+The $\beta$-factor model for two redundant components $A, B$ has $\lambda_{AB} = \beta \lambda_A$ and $\lambda_A^{\mathrm{ind}} = (1 - \beta) \lambda_A$, with $\beta \in [0, 1]$. For $n$ components the Multiple Greek Letter model generalizes the $\beta$-factor to $\beta, \gamma, \delta, \dots$ corresponding to common-cause events affecting 2, 3, 4, $\dots$ components. Common-cause failures are not captured by the marking-equation relaxation, because they correspond to simultaneous failures of multiple components rather than individual transition rates. They are modeled in the probabilistic layer (Step 2) and are reflected in the framework's T7 test.
+
+---
+
+Appendix K. Proofs of Key Propositions
+
+K.1 Proposition C.1 (Soundness of the Farkas certificate)
+
+Established in Appendix C.4.
+
+K.2 Proposition C.2 (Non-reachability has no general compact certificate)
+
+Established in Appendix C.5.
+
+K.3 Proposition D.4 (Incompleteness of the siphon certificate for BTR failure)
+
+Established in Appendix D.3 by explicit construction.
+
+K.4 Proposition F.3 ($\mathrm{ME} \not\Rightarrow \mathrm{QC}$)
+
+Established in Appendix F.3 by explicit construction.
+
+K.5 Proposition F.4 ($\mathrm{QC} \not\Rightarrow \mathrm{ME}$)
+
+Established in Appendix F.4 by explicit construction.
+
+K.6 Proposition H.1 (Substrate feasibility as a linear constraint)
+
+Established in Appendix H.3.
+
+K.7 Proposition I.1 (LP dual of the closure margin)
+
+Established in Appendix I.3.
+
+K.8 Proposition B.1 (Timed bounded reachability under rational durations)
+
+Established in Appendix B.2.
+
+K.9 Proposition E.1 ($\mathrm{SUST}$ implies repeating schedule)
+
+Proof. If $\sigma$ has Parikh image $x$ with $Cx = 0$ and $m_0 \xrightarrow{\sigma} m$, then $m = m_0 + Cx = m_0$ by (A.1). Thus $\sigma$ returns the net to $m_0$, and repeating $\sigma$ yields an infinite schedule. $\square$
+
+K.10 Proposition E.2 (Once-recoverable, unsustainable)
+
+Established in Appendix E.2 by the T8 construction.
+
+---
+
+Appendix L. Notation Summary
+
+Symbol Meaning
+$\mathcal{N} = (P, T, \bullet, \bullet, \rho, m_0, \tau, w, \kappa, W)$ Resource-constrained timed Petri net
+$P = P_R \cup P_C \cup P_L$ Places, partitioned into resources, capabilities, labor
+$C \in \mathbb{Z}^{P \times T}$ Incidence matrix, defined over all places
+$R \in \{0,1\}^{P_C \times T}$ Read-arc matrix
+$m \in \mathbb{N}^P$ Marking
+$m_0 \xrightarrow{\sigma} m$ Firing sequence relation
+$\|\sigma\| \in \mathbb{N}^T$ Parikh image
+$\kappa(m) = \{c \in P_C : m(c) \ge 1\}$ Capability set of a marking
+$\mathrm{QC}(m_0)$ Qualitative closure (capability set)
+$\mathrm{ME}(m_0, m_\tau)$ Marking-equation feasibility predicate
+$\mathrm{BTR}(m_0, m_\tau, T)$ Bounded timed reachability predicate
+$\mathrm{SUST}(\mathcal{N})$ Sustainability predicate
+$y \in \mathbb{R}_{\ge 0}^P$ Farkas certificate (non-negativity required)
+$S \subseteq P$ Siphon
+$x \in \mathbb{N}^T \setminus \{0\}$ Nonnegative T-invariant
+$\Pi_f$ Recovery pathways for function $f$
+$R_\pi \subseteq I$ Imported items used by pathway $\pi$
+$\mathcal{P}_{\min}, \mathcal{C}_{\min}$ Minimal path sets, minimal cut sets
+$\mathcal{V}_f = \bigcap_\pi R_\pi$ Vitamin parts for function $f$
+$\mathcal{V} = \bigcup_f \mathcal{V}_f$ Settlement-level vitamin set
+$\mu$ Closure margin (ILP)
+$\mu_{\mathrm{LP}}$ LP lower bound on margin
+$c \in \mathbb{R}_{\ge 0}^I$ Cost vector
+$E$ Import-incidence matrix
+$S$ Substrate-constraint matrix ($Sx \ge 0$)
+$(\lambda, \gamma) \ge 0$ LP dual variables for the closure margin
+$R_n$ Extraction ratio for element $n$
+$R(x)$ System substrate-processing capacity
+$F_i(t)$ Recovery CDF for function $i$
+$R(t)$ Joint recovery probability
+$\beta$ Common-cause factor
+
+MVMP-IDCF v0.5 — ASCII Diagrams
+
+These diagrams complement the corrected v0.5 body. Each reflects the v0.5 corrections, not the v0.4 formulations. Where a diagram illustrates a construction or certificate, the corresponding proposition in the appendices is cited.
+
+---
+
+Diagram 1. Framework Architecture (Five Layers + Analysis Core)
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│  L5 — ESSENTIAL SERVICES                                                 │
+│  potable water · atmosphere · power · thermal control                    │
+│  target:  m_f   (dependency set D_f)                                     │
+├──────────────────────────────────────────────────────────────────────────┤
+│  L4 — HUMAN AND INFORMATION                                              │
+│  crew-hour budget W · skill classes κ(t) · documentation tokens          │
+│  enablement:  w(t) ≤ W                                                    │
+├──────────────────────────────────────────────────────────────────────────┤
+│  L3 — INDUSTRIAL CAPABILITIES                                            │
+│  capability tokens (multiplicity) · inspection gates · machine wear      │
+│  read arcs ρ(t): use without consume → C_{c,t} = 0                        │
+│  wear  •t(c)=1, t•(c)=0 → C_{c,t} = −1                                    │
+│  build •t(c)=0, t•(c)=1 → C_{c,t} = +1                                    │
+├──────────────────────────────────────────────────────────────────────────┤
+│  L2 — RESOURCES                                                          │
+│  feedstock · energy · water · reagents · extraction ratios R_n           │
+├──────────────────────────────────────────────────────────────────────────┤
+│  L1 — PHYSICAL ASSETS                                                    │
+│  component tokens · machine tokens · spare inventory                     │
+└──────────────────────────────────────────────────────────────────────────┘
+                                    ▲
+                                    │   C over ALL places P = P_R ∪ P_C ∪ P_L
+                                    │   (v0.5 correction: capability places
+                                    │    appear in C when consumed or produced)
+                                    ▼
+┌──────────────────────────────────────────────────────────────────────────┐
+│  ANALYSIS CORE                                                            │
+│  ───────────────────────────────────────────────────────────────────────  │
+│  Alg 1  QC        qualitative closure                 →  κ*               │
+│  Alg 2  ME        marking equation + Farkas y ≥ 0     →  FEASIBLE/INFEAS  │
+│  Alg 3  BTR       bounded timed reachability (τ∈ℚ₊)   →  σ or explored    │
+│                   visited: t_min[m] Pareto-dominance   →  frontier        │
+│  Alg 4  SIPHON    deadlock certificate (incomplete)   →  S, σ             │
+│  Alg 5  SUST      nonnegative T-invariant, reachable  →  x, σ_x           │
+│  Alg 6  PATH-CUT  simple sequences → 𝒫, 𝒞, 𝒱           →  𝒫_min, 𝒞_min, 𝒱 │
+│  Alg 7  MARGIN    ILP + LP dual (λ, γ) ≥ 0            →  μ_LP, μ_IP       │
+│  Alg 8  DECIDE    master procedure                    →  layered verdict  │
+└──────────────────────────────────────────────────────────────────────────┘
+                                    │
+                                    ▼
+┌──────────────────────────────────────────────────────────────────────────┐
+│  PROBABILISTIC LAYER  (Step 1–2, forward reference)                      │
+│  CTMC generator Q · Weibull F_i(t) · β-factor CCF · Fréchet bounds (FB)  │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+Diagram 2. Four Closure Layers — Corrected Implication Structure
+
+```
+                         ┌─────────────────────────────────┐
+                         │  BTR                            │
+                         │  ∃σ : dur(σ) ≤ T,               │
+                         │        m₀ →σ m ≥ m_τ            │
+                         │  read arcs ∧ w(t) ≤ W at every  │
+                         │  prefix.   τ : T → ℚ₊          │
+                         └─────────────────────────────────┘
+                                  │                │
+                            ⇒     │                │   ⇒
+                                  ▼                ▼
+             ┌──────────────────────────┐   ┌──────────────────────────┐
+             │  ME                      │   │  QC                      │
+             │  ∃x ∈ ℕᵀ :              │   │  κ(m_τ) ⊆ QC(m₀)         │
+             │      m₀ + Cx ≥ m_τ       │   │  type-level fixed point  │
+             │  C over ALL places P     │   │  ignores: quantities,    │
+             │  (includes capability    │   │  resources, read arcs,   │
+             │   wear and build)        │   │  durations, ordering     │
+             │  ignores: read arcs,     │   │                          │
+             │  labor budget, ordering  │   │                          │
+             └──────────────────────────┘   └──────────────────────────┘
+
+             ME  and  QC  are  INCOMPARABLE
+             ─────────────────────────────────
+             ME  ⇏  QC   witnessed by  Prop. F.3  (read arc on unmarked cap)
+             QC  ⇏  ME   witnessed by  Prop. F.4  (missing resource token)
+
+             T4 divergence  =  QC ⇏ ME  witness  (Prop. F.4)
+             T4b divergence =  ME ⇏ QC  witness  (Prop. F.3)
+```
+
+---
+
+Diagram 3. Master Decision Procedure (Algorithm 8)
+
+```
+                          ┌───────────────────┐
+                          │  input            │
+                          │  𝒩, m_τ, T, I, c   │
+                          └─────────┬─────────┘
+                                    │
+                                    ▼
+                       ┌───────────────────────────┐
+                       │  Alg 1  QC(m₀)            │
+                       └─────────────┬─────────────┘
+                                     │
+                        κ(m_τ) ⊆ κ*? │
+                       ┌─────────────┴─────────────┐
+                       │ NO                        │ YES
+                       ▼                           ▼
+             ┌─────────────────────┐    ┌──────────────────────────┐
+             │ UNREACHABLE-QC      │    │  Alg 2  ME(m₀, m_τ, C)   │
+             │ missing capabilities│    └─────────────┬────────────┘
+             └─────────────────────┘                  │
+                                        ┌─────────────┴─────────────┐
+                                        │ INFEASIBLE                │ FEASIBLE
+                                        ▼                           ▼
+                             ┌─────────────────────┐    ┌───────────────────────────┐
+                             │ UNREACHABLE-ME      │    │  Alg 3  BTR(m₀, m_τ, T,τ) │
+                             │ Farkas y ≥ 0        │    └─────────────┬─────────────┘
+                             │ (sound, incomplete) │                  │
+                             └─────────────────────┘    ┌─────────────┴─────────────┐
+                                                        │ REACHABLE                 │ NOT-REACHABLE
+                                                        ▼                           ▼
+                                             ┌────────────────────┐    ┌──────────────────────────┐
+                                             │ RECOVERABLE        │    │  Alg 4  SIPHON-CERT(m₀)  │
+                                             │ σ, 𝒫, 𝒞, 𝒱, μ     │    └─────────────┬────────────┘
+                                             └────────────────────┘                  │
+                                                                  ┌─────────────────┴─────────────────┐
+                                                                  │ SIPHON-CERT                       │ DEADLOCK-FREE
+                                                                  ▼                                   ▼
+                                                        ┌──────────────────────┐         ┌───────────────────┐
+                                                        │ UNREACHABLE-SIPHON   │         │ UNREACHABLE-BTR   │
+                                                        │ S, σ (compact cert)  │         │ explored frontier │
+                                                        └──────────────────────┘         │ (no compact cert) │
+                                                                                         └───────────────────┘
+
+  NOTE (v0.5 honesty):
+  · Farkas y ≥ 0 is SOUND but INCOMPLETE for ME failure
+  · Siphon certificate is SOUND but INCOMPLETE for BTR failure
+  · UNREACHABLE-BTR has no compact certificate in general
+```
+
+---
+
+Diagram 4. ME ⇏ QC Divergence (Proposition F.3 — read arc on unmarked capability)
+
+```
+  CONSTRUCTION  (v0.5 Prop. F.3)
+
+  Places:   r ∈ P_R          (resource, initial 1)
+            c₁, c, c_τ ∈ P_C (capabilities, initial 0)
+
+  Transitions:
+     t   : consumes r, produces c, read arc on c₁
+              •t(r) = 1,   t•(c) = 1,   ρ(t) = {c₁}
+              C_{r,t} = −1,   C_{c,t} = +1,   C_{c₁,t} = 0  (read arc)
+     t'  : consumes c, produces c_τ
+              •t'(c) = 1,   t•(c_τ) = 1
+              C_{c,t'} = −1,   C_{c_τ,t'} = +1
+
+  Initial marking  m₀:
+     r = 1,   c₁ = 0,   c = 0,   c_τ = 0
+     κ(m₀) = ∅  (no capability place is marked)
+
+  Target  m_τ:
+     c_τ = 1,   all others 0
+
+  ─────────────────────────────────────────────────────────────
+  ME:  take x(t) = 1, x(t') = 1.   Then
+         r:    1 + (−1)(1)         = 0
+         c₁:   0 + 0  (read arc)   = 0
+         c:    0 + (+1)(1) + (−1)(1) = 0
+         c_τ:  0 + (+1)(1)         = 1
+       m₀ + Cx = (0, 0, 0, 1) ≥ m_τ   →  FEASIBLE
+
+  QC:  κ(m₀) = ∅
+       requires_cap(t)  = {c₁} ⊄ ∅     →  t  NOT applicable
+       requires_cap(t') = {c}  ⊄ ∅     →  t' NOT applicable
+       QC(m₀) = ∅
+       κ(m_τ) = {c_τ} ⊄ ∅              →  QC FAILS
+
+  ⇒  ME feasible,  QC fails   ⇒   ME ⇏ QC
+  ─────────────────────────────────────────────────────────────
+  WHY: ME ignores read arcs (ρ is not in C).
+       t appears fireable in the state equation because
+       C_{c₁,t} = 0 gives no signal that c₁ must be marked.
+       QC sees c₁ as a capability prerequisite and blocks t.
+```
+
+---
+
+Diagram 5. QC ⇏ ME Divergence (Proposition F.4 — T4 witness, missing resource)
+
+```
+  CONSTRUCTION  (v0.5 Prop. F.4, T4 code test)
+
+  Places:   r ∈ P_R          (resource, initial 0)
+            c₁, c₂ ∈ P_C     (capabilities, c₁ initial 1, c₂ initial 0)
+
+  Transitions:
+     t : consumes c₁, consumes r, produces c₂
+            •t(c₁) = 1,   •t(r) = 1,   t•(c₂) = 1
+            C_{c₁,t} = −1,  C_{r,t} = −1,  C_{c₂,t} = +1
+
+  Initial marking  m₀:
+     r = 0,   c₁ = 1,   c₂ = 0
+     κ(m₀) = {c₁}
+
+  Target  m_τ:
+     c₂ = 1,   c₁ = 0,   r = 0
+
+  ─────────────────────────────────────────────────────────────
+  QC:  κ(m₀) = {c₁}
+       requires_cap(t) = {c₁} ⊆ κ(m₀)   →  t  applicable
+       add produces_cap(t) = c₂
+       QC(m₀) = {c₁, c₂}
+       κ(m_τ) = {c₂} ⊆ QC(m₀)            →  QC PASSES
+       (QC does not see resource r, which is 0)
+
+  ME:  any x ∈ ℕᵀ:
+         r-coordinate of  m₀ + Cx  =  0 − x(t)
+       For  m₀ + Cx ≥ m_τ  in the r-coordinate  (target r = 0):
+         −x(t) ≥ 0   ⇒   x(t) = 0
+       Then c₂-coordinate of m₀ + Cx = 0,
+       but m_τ(c₂) = 1  →  inequality fails
+       ME INFEASIBLE,  Farkas certificate y ≥ 0 exists
+       (natural candidate: y concentrated on r and c₂)
+
+  ⇒  QC passes,  ME fails   ⇒   QC ⇏ ME
+  ─────────────────────────────────────────────────────────────
+  WHY: QC ignores resource places P_R entirely.
+       ME sees r have a negative count and rejects.
+```
+
+---
+
+Diagram 6. Siphon Certificate — Sound but Incomplete for BTR Failure
+
+```
+  SIPHON  S ⊆ P  with  •S ⊆ S•
+
+  Classical case (T3-like, unseeded cycle):
+  ─────────────────────────────────────────────
+        a ────α────▶ b
+        b ────β────▶ a
+        m₀(a) = 1,  m₀(b) = 0
+        S = {a, b}     •S = {α, β} = S•   ⇒  S is a siphon
+        after  α :  m(a)=0, m(b)=1  (S still marked)
+        once S empties: no transition refills it
+        ⇒  SIPHON-CERT (S, σ) is a compact, sound certificate
+
+  INCOMPLETENESS case (Prop. D.4):
+  ─────────────────────────────────────────────
+        c ────t────▶ c′          c_τ unrelated
+        m₀(c) = 1,  m₀(c′) = 0
+        Target:  m_τ(c) = 1,  m_τ(c′) = 1
+
+        Only transition t : consumes c, produces c′
+        Firing t :  m = (0, 1)
+        m(c) = 0 < 1 = m_τ(c)  →  target NOT reached
+
+        Minimal siphons of the net:  none empties
+        (P = {c, c′, c_τ} is a siphon, but m₀(P) = 1,
+         and m(P) = 1 at all reachable markings)
+
+        ⇒  SIPHON-CERT returns DEADLOCK-FREE
+        ⇒  Alg 8 falls through to UNREACHABLE-BTR
+        ⇒  explored frontier, NO compact certificate
+
+  ─────────────────────────────────────────────────────────────
+  v0.5 HONESTY:
+      Siphon certificates cover structural deadlock
+      (initial or provable siphon emptying).
+      They do NOT cover all BTR failures.
+      "No compact certificate" is the general case.
+```
+
+---
+
+Diagram 7. T-Invariant and Sustainability (T8 construction)
+
+```
+  T-INVARIANT   x ∈ ℕᵀ \ {0}   with   Cx = 0
+  (nonnegativity is required — the integer kernel is polynomial-time,
+   but nonnegative T-invariant existence is NP-complete)
+
+  SUSTAINABILITY  ∃x  ∧  ∃σ : m₀ →σ  with  ‖σ‖ = x
+                         └─────── the hard conjunct ───────┘
+
+  ┌───────────────────────────────────────────────────────────────┐
+  │  T8:  T-invariant exists, cycle NOT enterable from m₀         │
+  │                                                               │
+  │  Places:  a, b, d    (capability places)                      │
+  │  m₀:  a = 0,   b = 1,   d = 0                                 │
+  │                                                               │
+  │  t₁:  consumes a, read arc on d, produces b                   │
+  │           •t₁(a) = 1,   ρ(t₁) = {d},   t₁•(b) = 1             │
+  │  t₂:  consumes b, produces a                                  │
+  │           •t₂(b) = 1,   t₂•(a) = 1                            │
+  │                                                               │
+  │  T-invariant:  x = (1, 1)                                     │
+  │    C·x :  a: −1 + 1 = 0                                       │
+  │           b: +1 − 1 = 0                                       │
+  │           d:  0     = 0     (read arc, no net change)         │
+  │    →  Cx = 0   ✓                                              │
+  │                                                               │
+  │  From m₀ = (0, 1, 0):                                         │
+  │    only t₂ is enabled                                        │
+  │    t₂ fires:  (1, 0, 0)                                       │
+  │    t₁ requires  m(a) ≥ 1  ✓   and  m(d) ≥ 1  ✗ (d = 0)        │
+  │    t₁ DISABLED                                                │
+  │    ⇒  cycle cannot be entered from m₀                         │
+  │    ⇒  ONCE-RECOVERABLE, UNSUSTAINABLE                         │
+  └───────────────────────────────────────────────────────────────┘
+```
+
+---
+
+Diagram 8. Minimal Path Sets, Minimal Cut Sets, Vitamin Parts
+
+```
+  Imported-item universe  I = { i₁, i₂, i₃, i₄, … }
+
+  Recovery pathways  π ∈ Π_f  (simple firing sequences reaching m_f):
+
+     π₁ :  imports { i₁, i₂ }        →  R_π₁ = {i₁, i₂}
+     π₂ :  imports { i₂, i₃ }        →  R_π₂ = {i₂, i₃}
+     π₃ :  imports { i₁, i₃, i₄ }    →  R_π₃ = {i₁, i₃, i₄}
+
+  ───────────────────────────────────────────────────────────────
+  MINIMAL PATH SETS  𝒫_min  (inclusion-minimal among {R_π}):
+
+     { i₁, i₂ },   { i₂, i₃ }        (Prop. F.4 / G.3)
+
+  MINIMAL CUT SETS  𝒞_min  (minimal hitting sets of {R_π}):
+
+     { i₁, i₃ }   hits π₁ (i₁), π₂ (i₃), π₃ (i₁,i₃)   ✓
+     { i₂, i₄ }   hits π₁ (i₂), π₂ (i₂), π₃ (i₄)      ✓
+     ( { i₂ } alone fails π₃; { i₁ } alone fails π₂ )
+
+  ───────────────────────────────────────────────────────────────
+  VITAMIN PARTS  𝒱_f = ⋂_{π} R_π  (intersection over pathways):
+
+     R_π₁ ∩ R_π₂ ∩ R_π₃
+       = {i₁,i₂} ∩ {i₂,i₃} ∩ {i₁,i₃,i₄}
+       = ∅
+
+  EQUIVALENTLY:  𝒱_f = { i : {i} ∈ 𝒞_min(f) }
+     no singleton cut here  ⇔  𝒱_f = ∅
+
+  ───────────────────────────────────────────────────────────────
+  CORRECTION retained from v0.4, not reverted:
+     𝒱_f  ≠  ⋂_{I* ∈ 𝒞_min} I*
+     (intersection over CUT SETS gives the wrong answer:
+      {i₁,i₃} ∩ {i₂,i₄} = ∅, yet this says nothing about
+      whether an item is present in every PATHWAY)
+
+  ───────────────────────────────────────────────────────────────
+  SETTLEMENT-LEVEL VITAMIN SET:
+     𝒱  =  ⋃_{f ∈ ℱ}  𝒱_f       (UNION, not intersection)
+     An item that is a vitamin for any essential function is
+     a settlement-level irreducible dependency.
+
+  ───────────────────────────────────────────────────────────────
+  v0.5 correction to Algorithm 6:
+     Π_f is enumerated over SIMPLE firing sequences only.
+     Prop. G.3: simple sequences generate the minimal import sets
+     up to inclusion-minimality; cyclic sequences within T are
+     dominated and do not add new minimal R_π.
+     (The number of simple paths can still be exponential;
+      this is reported, not claimed polynomial.)
+```
+
+---
+
+Diagram 9. Extraction Ratio / Substrate Feasibility
+
+```
+  Extraction ratio (NASA CP-2255 §5.3):
+
+     substrate  ───▶  processing  ───▶  output with mass fraction O_n
+     mass s             capacity R        of element n
+                        (mass per unit
+                         output)
+
+     R_n  =  (substrate mass processed)
+             / (unit output mass containing element n)
+
+     Closure condition:   R  ≥  R_n    for every element n with O_n > 0
+
+     Serial processing:    R = max_n R_n
+     Parallel processing:  R = Σ_n R_n
+
+  ───────────────────────────────────────────────────────────────
+  v0.3 ERROR (not reverted):  "R_n ≥ 1"
+     By definition  R_n  is substrate/output mass ≥ 1 always.
+     Vacuous.  The real constraint compares R to R_n.
+
+  v0.5 CORRECT CONSTRAINT:  R ≥ R_n
+     Deficit for element n:   R_n − R  (substrate processing shortfall)
+
+  In the Petri-net encoding:
+
+     s(t) = substrate mass consumed by transition t
+     o(t) = output mass produced by transition t
+     R(x) = Σ_t x(t) s(t)  /  Σ_t x(t) o(t)
+
+     Substrate feasibility (parallel), per element n:
+         Σ_t x(t) [ s_n(t) − R_n* · o_n(t) ]  ≥  0
+                       └──── S_{n,t} ────┘
+     Constraint matrix S :  S x ≥ 0   (HOMOGENEOUS)
+```
+
+---
+
+Diagram 10. Closure Margin — ILP, LP Dual (v0.5 corrected), Integer Gap
+
+```
+  PRIMAL  (M-IP)
+  ─────────────────────────────────────────
+     μ = min_{e ∈ ℕᴵ, x ∈ ℕᵀ}   cᵀe
+         s.t.   Cx + Ee ≥ m_τ − m₀
+                Sx ≥ 0
+                e ≥ 0,  x ≥ 0
+
+  LP RELAXATION  (M-LP)
+  ─────────────────────────────────────────
+     μ_LP = min_{e ≥ 0, x ≥ 0}  cᵀe
+         s.t.   Cx + Ee ≥ m_τ − m₀
+                Sx ≥ 0
+
+  ───────────────────────────────────────────────────────────────
+  LP DUAL  (v0.5 CORRECTED — no γ term in objective)
+  ───────────────────────────────────────────────────────────────
+     μ_LP = max_{λ ≥ 0, γ ≥ 0}   λᵀ (m_τ − m₀)
+         s.t.   Cᵀλ + Sᵀγ ≤ 0
+                Eᵀλ ≤ c
+
+     λ : dual variable for   Cx + Ee ≥ m_τ − m₀
+     γ : dual variable for   Sx ≥ 0
+
+     γ does NOT appear in the objective because the substrate
+     constraint Sx ≥ 0 is homogeneous (right-hand side zero).
+     γ appears only in the dual constraint Cᵀλ + Sᵀγ ≤ 0.
+
+  (v0.4 ERROR: had  objective = λᵀ(m_τ − m₀) + γᵀ(R_n*·𝟙),
+   inconsistent with a homogeneous substrate constraint.)
+
+  ───────────────────────────────────────────────────────────────
+  CERTIFICATE
+  ───────────────────────────────────────────────────────────────
+     (λ, γ) ≥ 0 satisfying the dual constraints
+     ⇒  μ ≥ λᵀ(m_τ − m₀)   (certified lower bound)
+
+     μ_LP  ≤  μ          weak duality
+     μ − μ_LP  ≥ 0       integer gap (unbounded in general)
+
+     reported separately:
+        μ_LP : certified lower bound
+        μ_IP : exact, when solver terminates
+        flag : integer-tight  if μ = μ_LP
+               integer-loose  if μ > μ_LP
+
+     interpretation:
+        μ = 0     no import needed for ME feasibility
+        μ > 0     minimum-cost import to restore ME feasibility
+        μ = ∞     no import restores ME feasibility
+
+     NOTE: μ is a relaxation-based score, NOT a reachability score
+           μ = 0 does NOT imply BTR
+           μ > 0 does NOT imply BTR fails
+```
+
+---
+
+Diagram 11. Farkas Certificate — Sound but Incomplete
+
+```
+  PRIMAL INFEASIBILITY  (ME fails in the real relaxation)
+
+     no  x ≥ 0  with  Cx ≥ m_τ − m₀
+
+  FARKAS CERTIFICATE  (v0.5: y ≥ 0 REQUIRED)
+
+     y ∈ ℝ≥₀^P
+     yᵀ C  ≤ 0
+     yᵀ (m_τ − m₀)  > 0
+
+  SOUNDNESS  (Prop. C.1)
+  ─────────────────────────────────────────────────────────────
+     Suppose  σ  with  m₀ →σ m ≥ m_τ:
+        m − m₀ = C ‖σ‖,   ‖σ‖ ≥ 0
+        yᵀ(m − m₀) = yᵀC ‖σ‖ ≤ 0
+     But m ≥ m_τ and y ≥ 0:
+        yᵀ(m − m₀) ≥ yᵀ(m_τ − m₀) > 0   →  contradiction
+     ⇒  no such σ.   ✓
+
+  (Without y ≥ 0, the step  yᵀ(m − m₀) ≥ yᵀ(m_τ − m₀)
+   does not follow; the certificate is unsound.)
+
+  INCOMPLETENESS
+  ─────────────────────────────────────────────────────────────
+     Absence of Farkas certificate does NOT imply ME feasible:
+        · LP feasible but IP infeasible  →  no y, no IP solution
+        · IP feasible but BTR infeasible →  no y, no σ
+            (read-arc violation, ordering, intermediate bound)
+
+  NO COMPACT CERTIFICATE FOR NON-REACHABILITY WITHIN T
+  ─────────────────────────────────────────────────────────────
+     Prop. C.2:  if such a compact certificate existed,
+                 BTR would be in NP
+                 bounded (untimed) reachability PSPACE-complete
+                 ⇒  PSPACE = NP
+     ⇒  the general case has no polynomial-size,
+        polynomial-time-checkable certificate
+```
+
+---
+
+Diagram 12. Timed BTR — Rational τ and Pareto Dominance (Algorithm 3)
+
+```
+  State:  (m, t)  —  marking  m ∈ ℕᴾ,  elapsed time  t ∈ ℚ≥₀
+
+  ───────────────────────────────────────────────────────────────
+  RATIONAL-DURATION RESTRICTION  (v0.5)
+  ───────────────────────────────────────────────────────────────
+     τ : T → ℚ>0
+     Common denominator  d  ⇒  τ̃(t) = d·τ(t) ∈ ℕ>0
+
+     For real  τ  the timed reachability graph is INFINITE:
+       reachable timestamps  { Σ τ(t_i) }  can be dense
+     v0.5 restricts to  τ ∈ ℚ>0  so finite exploration is sound.
+     The PSPACE bound for untimed bounded reachability is NOT
+     claimed for the timed extension.
+
+  ───────────────────────────────────────────────────────────────
+  VISITED-SET PRUNING  (v0.5: Pareto dominance, not exact (m,t))
+  ───────────────────────────────────────────────────────────────
+     t_min[m] = min{ t : (m, t) reachable from (m₀, 0) }
+     visited = { m : t_min[m] < ∞ }
+
+     expand (m, t) only if  t = t_min[m]
+
+     DOMINANCE:  if (m, t₂) reachable with t₂ ≥ t₁
+                 and (m, t₁) reachable, then (m, t₂) is dominated
+                 (from (m, t₁) every valid continuation is also valid,
+                  and the deadline is at least as permissive)
+
+     Effective state space:  O(|ℛ(m₀)|)  instead of  |ℛ(m₀)| × (T/d+1)
+
+  (v0.4 ERROR: visited set stored exact (m, t) pairs;
+   exponential blow-up for real τ, and finite but wasteful
+   for rational τ.)
+
+  ───────────────────────────────────────────────────────────────
+  ENABLEMENT  (v0.5: includes labor budget)
+  ───────────────────────────────────────────────────────────────
+     t  enabled at  m   iff
+        ∀p ∈ P:  m(p) ≥ •t(p)
+        ∧ ∀c ∈ ρ(t):  m(c) ≥ 1
+        ∧ w(t) ≤ W
+
+  (v0.4 ERROR: w(t) ≤ W was not in the enablement predicate
+   nor in Algorithm 3's loop.)
+
+  ───────────────────────────────────────────────────────────────
+  CERTIFICATES AT BTR
+  ───────────────────────────────────────────────────────────────
+     REACHABLE      →  σ  (witness)
+     NOT-REACHABLE  →  visited set  (non-compact certificate)
+                       no polynomial-size certificate in general
+```
+
+---
+
+Diagram 13. Test Suite and Falsification Gates (v0.5)
+
+```
+  ┌───────────────────────────────────────────────────────────────────┐
+  │  STEP 0 — Code-correctness gates (not hypothesis tests)            │
+  │                                                                   │
+  │  T1   no-op                     RECOVERABLE at T = 0              │
+  │  T2   linear chain              QC = ME = BTR                     │
+  │  T3   unseeded cycle            UNREACHABLE-QC + siphon cert      │
+  │  T4   QC ⇏ ME witness           QC ✓, ME ✗ (Prop. F.4, Farkas y)  │
+  │  T4b  ME ⇏ QC witness           ME ✓, QC ✗ (Prop. F.3, read arc)  │
+  │  T5   diamond AND/OR            RECOVERABLE via alt route         │
+  │  T6   single import blocks      𝒫={i}, 𝒞={i}, 𝒱={i}              │
+  │  T7   shared control board      shared dependency flagged         │
+  │  T8   T-inv exists, unreachable UNSUSTAINABLE (cycle blocked)     │
+  │  T9   toy vs exact CTMC         MC within CI                      │
+  │  T10  Fréchet bounds            bounds hold                      │
+  │  T11  LoLA/TAPAAL cross-check   agreement                         │
+  │  T12  library perturbation      verdict stability                 │
+  └───────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+  ┌───────────────────────────────────────────────────────────────────┐
+  │  HYPOTHESIS TESTS  (on REAL Mars water-processing library)         │
+  │                                                                   │
+  │  F1   ME ≠ QC  on real library?      if NO  → ME adds nothing     │
+  │  F2   BTR ≠ ME on real library?      if NO  → BTR adds nothing    │
+  │  F3   𝒱 varies across architectures? if NO  → uninformative      │
+  │  F4   Spearman ρ < 0.8 vs METRIC+Markov   if NO → no rank change  │
+  │  F5   MC ↔ exact CTMC                if NO  → miscalibrated       │
+  │  F6   state space tractable          if NO  → intractable         │
+  │  F7   verdicts stable under perturb  if NO  → fragile             │
+  └───────────────────────────────────────────────────────────────────┘
+
+  T4 and T4b diverge BY CONSTRUCTION — code tests.
+  F1–F4 are hypothesis tests on the real library.
+```
+
+---
+
+Diagram 14. Roadmap (v0.5)
+
+```
+  ┌───────────────────────────────────────────────────────────────────┐
+  │  STEP 0   Specification and toy verification                       │
+  │           Alg 1–8 · T1–T8, T4b, T11–T12 · LoLA/TAPAAL agreement   │
+  │           Deliverable: reproducible notebook + closure spec        │
+  ├───────────────────────────────────────────────────────────────────┤
+  │  STEP 1   Real Mars water-processing library                       │
+  │           F1, F2, F4 experiments · path/cut sets · 𝒱 · μ          │
+  │           Deliverable: falsification report                        │
+  ├───────────────────────────────────────────────────────────────────┤
+  │  STEP 2   Timed concurrency · labor scheduler                      │
+  │           Weibull F_i(t) · β-factor CCF · delayed resupply         │
+  │           Deliverable: probabilistic layer                         │
+  ├───────────────────────────────────────────────────────────────────┤
+  │  STEP 3   CTMC benchmark (T9) · MC convergence · Fréchet (T10)     │
+  │           Deliverable: calibrated probabilistic results            │
+  ├───────────────────────────────────────────────────────────────────┤
+  │  STEP 4   Independent reproduction · external review               │
+  │           Deliverable: externally checked specification            │
+  └───────────────────────────────────────────────────────────────────┘
+
+  Timing restriction τ ∈ ℚ>0 is a Step-0 assumption, NOT a
+  Step-2 relaxation: it is what makes BTR decidable by finite
+  exploration. Step 2 adds concurrency, not arbitrary τ.
+```
+
+---
+
+Diagram 15. Complexity Summary (v0.5)
+
+```
+  ┌──────────────────────────────────────────────────┬─────────────┐
+  │  Problem                                          │ Complexity  │
+  ├──────────────────────────────────────────────────┼─────────────┤
+  │  General Petri-net reachability                   │ Ackermann-  │
+  │                                                   │ complete    │
+  │  Bounded reachability (untimed)                   │ PSPACE-c.   │
+  │  Structurally bounded reachability (untimed)      │ PSPACE-c.   │
+  │  Timed BTR with τ ∈ ℚ>0  (v0.5 restriction)      │ decidable   │
+  │     — no stronger claim (B.1)                     │ by finite   │
+  │                                                   │ exploration │
+  │  Timed BTR with τ ∈ ℝ>0                          │ not claimed │
+  │     (infinite state space in general)             │             │
+  │  Coverability (general)                           │ EXPSPACE-c. │
+  │  Coverability (bounded)                           │ PSPACE-c.   │
+  │  Structural boundedness                           │ PTIME       │
+  │  Nonnegative T-invariant existence                │ NP-complete │
+  │     (v0.5: nonnegativity REQUIRED)                │             │
+  │  Integer kernel ker_ℤ(C)                          │ PTIME       │
+  │  Sustainability predicate (Parikh-reachability)   │ ≥ reachab.  │
+  │  Non-reachability within T  (compact certificate) │ none in     │
+  │                                                   │ general     │
+  └──────────────────────────────────────────────────┴─────────────┘
+
+  NOT claimed as novel by MVMP-IDCF v0.5:
+     · decidability of Petri-net reachability
+     · Ackermann / PSPACE complexity bounds
+     · Farkas certificate
+     · siphon certificate
+     · path / cut duality
+     · Hilbert-basis / Graver-basis methods for T-invariants
+
+  CLAIMED as candidate contribution:
+     · encoding of industrial closure into this net formalism
+       (with the v0.5 correction: C over all P, capability places
+        in C when consumed or produced)
+     · four-layer decision procedure with certificate taxonomy
+       (certified vs explored, soundness and incompleteness boundaries)
+     · pre-registered falsification test on the real Mars
+       water-processing library against METRIC + Markov
+```
+
+References
+
+1. Barlow, R. E., & Proschan, F. (1975). Statistical Theory of Reliability and Life Testing. Holt, Rinehart and Winston. (Minimal path/cut duality.)
+2. Buldyrev, S. V., Parshani, R., Paul, G., Stanley, H. E., & Havlin, S. (2010). Catastrophic cascade of failures in interdependent networks. Nature, 464, 1025–1028. https://doi.org/10.1038/nature08932
+3. Chen, R., Rivas, R., & Rangel, J. (2025). ISS ECLSS reliability data update. International Conference on Environmental Systems (ICES), 2025.
+4. Esparza, J., & Ondruška, P. (2019). A polynomial-time algorithm for reachability in basic parallelizable Petri nets. In FSTTCS 2019. (Complexity of bounded and structurally bounded reachability.)
+5. Farkas, J. (1902). Theorie der einfachen Ungleichungen. Journal für die reine und angewandte Mathematik, 124, 1–27.
+6. Freitas, R. A., Jr. (1980a). A Self-Reproducing Interstellar Probe. Cited in NASA CP-2255, Chapter 5.3, for the extraction ratio $R_n$.
+7. Freitas, R. A., Jr., & Gilbreath, W. P. (Eds.). (1982). Advanced Automation for Space Missions: Proceedings of the 1980 NASA/ASEE Summer Study. NASA Conference Publication 2255. (Three-layer closure terminology and $R_n$ in Chapter 5.3.)
+8. Freitas, R. A., Jr., & Merkle, R. C. (2004). Kinematic Self-Replicating Machines. Landes Bioscience.
+9. Hack, M. (1976). Decidability Questions for Petri Nets. MIT/LCS/TR-161. (Non-sufficiency of the state equation.)
+10. Haimes, Y. Y., Horowitz, B. M., Lambert, J. H., Santos, J. R., Lian, C., & Crowther, K. G. (2005). Inoperability input-output model for interdependent infrastructure sectors. I: Theory and methodology. Journal of Infrastructure Systems, 11(2), 67–79. https://doi.org/10.1061/(ASCE)1076-0342(2005)11:2(67)
+11. JPL. (2026). Sustained Habitation Beyond Earth: Health, Recovery, and Renewal. arXiv:2610.00167. JPL Dataverse doi:10.48577/jpl.BEIHWF. (1.81 t·resident⁻¹·yr⁻¹; 11.78 → 19.53 MW.)
+12. Leroux, J., & Schmitz, S. (2015/2022). The complexity of Petri net reachability. STACS 2022, LIPIcs 219, 46; and earlier upper bounds. Ackermann-completeness.
+13. Li, Z., & Zhou, M. (2016). A survey of siphons in Petri nets. Information Sciences. (Siphon theory, deadlock control.)
+14. LoLA, TINA, TAPAAL verification tools; benchmark comparison in SMPT evaluation. (Cross-validation oracles.)
+15. Mayr, E. W. (1981). An algorithm for the general Petri net reachability problem. STOC 1981, 238–246.
+16. NASA. (2012). Probabilistic Risk Assessment Procedures Guide for NASA Managers and Practitioners. NASA/SP-2011-3421, Version 1.1.
+17. NASA. (2025). Moon to Mars Architecture Definition Document, Revision C.
+18. Rackoff, C. (1978). The covering and boundedness problems for vector addition systems. Theoretical Computer Science, 6(2), 223–231.
+19. Reisig, W. (2013). Understanding Petri Nets: Modeling Techniques, Analysis Methods, Case Studies. Springer.
+20. Sherbrooke, C. C. (1968). METRIC: A multi-echelon technique for recoverable item control. Operations Research, 16(1), 122–141. https://doi.org/10.1287/opre.16.1.122
+21. Thompson, C. D., & Shkedi, B. (2004). ISS ECLSS: 3 years of logistics for maintenance. SAE Technical Paper 2004-01-2388. https://doi.org/10.4271/2004-01-2388
+
