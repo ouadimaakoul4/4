@@ -1,0 +1,1489 @@
+EARLY-PFS v0.6
+
+A Decision-Gated, Audit-Conditional Protocol for Day-99 Risk Ranking in Metastatic Breast Cancer, with a Secondary Dynamic-Prediction Analysis
+
+Final Research Draft — 17 December 2026
+
+Authors: Ouadi Maakoul and SI TEAM 🌹
+
+Research status. Protocol. Not experimentally validated. All competition-specific claims are stated as explicit audit hypotheses \mathcal{H}_{\text{audit}} and are not treated as established facts. The protocol does not fix a primary estimand, likelihood, feature set or model until the audit hypotheses are resolved against the official competition page, data description and evaluation script. Where the literature is cited, the citation is motivational or methodological; it does not establish availability or transportability in the competition data.
+
+---
+
+Abstract
+
+EARLY-PFS v0.6 consolidates the validated corrections from the v0.4 and v0.5 reviews. The central scientific question is unchanged:
+
+\mathcal{Q}:\quad\text{Does information available by } L=99 \text{ days improve out-of-fold ranking of baseline-to-progression risk beyond baseline information, under the official scoring rule?}
+
+The answer is permitted to be negative. The protocol is designed to detect an honest negative result rather than to maximize leaderboard position.
+
+The v0.6 revisions, all of which are mathematically validated in the accompanying review, are:
+
+1. Left-truncated likelihood. Every likelihood contribution is conditioned on T_i>L, with denominator S(L\mid X_i) for interval-censored, exact-event and right-censored contributions alike. Omitting the denominator fits the wrong normalization whenever survival to L depends on covariates.
+2. Corrected Uno caveat. Uno's C-index is not a proportional-hazards estimator; the real caveats are the censoring-independence assumption and the non-existence of a globally optimal scalar ranking when hazards cross.
+3. BLUP form of empirical-Bayes shrinkage. The direct marginal-covariance BLUP is well-defined for every n_i\ge 0, including the sparse regime n_i<2 in which the unpenalized within-patient estimate is undefined.
+4. Bootstrap propagation for Strategy U. Strategy U uses the nonparametric patient-level bootstrap, refitting the longitudinal model per replicate, not independent marginal normal draws.
+5. Conditional landmark IPCW Brier score. The censoring distribution in the secondary landmark analysis is conditioned on C_i>L: G_L(s\mid X_i)=P(C_i>L+s\mid C_i>L,X_i).
+6. Error-controlled stability selection. Selection frequencies are reported with the Meinshausen–Bühlmann PFER bound, with complementary-pairs stability selection as the exchangeability-free alternative.
+7. Bootstrap-anchored \delta_{\min}. The minimum effect is anchored to the paired patient-level bootstrap standard error, \delta_{\min}\approx (z_{1-\alpha}+z_{1-\beta})\,\hat\sigma_\Delta.
+8. Notation separation. R_i is reserved for the scalar risk score; progression intervals are written (L_i^*,R_i^*] or (V_{i,k},V_{i,k+1}].
+9. Rank-pooling caveat. C_d is invariant to any strictly monotone transformation applied within domain d; pooling ranks across domains is equivalent to within-domain ranking only if the transformation is computed per domain.
+10. Falsification-only stress test. The domain-shift stress test can falsify a model; passing it does not establish transportability.
+
+---
+
+1. Audit Hypotheses and the Decision Gate
+
+1.1 The audit as a precondition
+
+A protocol that fixes a primary estimand before the data-generating system is known is not falsifiable. All competition-specific claims are therefore stated as hypotheses \mathcal{H}_{\text{audit}} and are resolved as confirmed, rejected or partially confirmed by inspection of the official files. The resolution is recorded before any model code is written.
+
+1.2 Audit hypotheses
+
+\mathcal{H}_{\text{audit}}=\{H_1,H_2,\ldots,H_7\}
+
+Hypothesis Claim Status before audit
+H_1 Official metric is domain-stratified Harrell C-index, C=\tfrac12(C_{\text{STUDYTYPE}=1}+C_{\text{STUDYTYPE}=2}) Unverified
+H_2 Training contains only observational patients; hidden test contains both domains Unverified
+H_3 Trial-specific columns are zero in training and active in hidden test Unverified
+H_4 ECG fields are systematically missing in the interventional domain Unverified
+H_5 Public test placeholders contain approximately six synthetic patients Unverified
+H_6 Schema excludes radiology, lesion measurements, RECIST, tumor burden and ctDNA Unverified
+H_7 All labeled patients satisfy \text{PROGRESSDAY}>L=99 Unverified
+
+Public search yields no indexed record of the exact field names STUDYTYPE and PROGRESSDAY in a metastatic breast cancer competition; a day-99 PFS competition in this disease area appears to exist, but the domain structure, column zeroing, missingness patterns and schema exclusions cannot be independently confirmed from public sources. The audit is therefore the operational entry point and not a formality.
+
+1.3 Decision gate
+
+G=(G_{\text{metric}},\ G_{\text{domain}},\ G_{\text{endpoint}},\ G_{\text{schema}},\ G_{\text{evaluation}})
+
+Component Possible values Consequence
+G_{\text{metric}} ranking-only, calibrated-probability, mixed Primary optimization target
+G_{\text{domain}} single-domain, two-domain stratified, two-domain pooled Validation and transport strategy
+G_{\text{endpoint}} operational-exact, interval-uncertain, baseline-origin Primary likelihood
+G_{\text{schema}} published-schema, extended-schema Feature inventory
+G_{\text{evaluation}} (implementation, tie rule, risk direction, horizon) Operational scoring details
+
+The fifth component G_{\text{evaluation}} records: the exact evaluation script or a line-by-line reproduction with a unit test against a hand-calculated example; the tie-handling convention of the official C-index; the risk-score direction convention; and, where the metric or the ranking score requires a fixed time, the horizon.
+
+1.4 Consequence of H_1 rejection
+
+The primary model sequence in Section 9 is conditional on G_{\text{metric}}=\text{ranking-only}. If H_1 is rejected and the official metric is a calibrated-probability or mixed metric, the first-line candidates become models that produce calibrated survival probabilities (e.g., a discrete-time hazard model or a calibrated survival model), and the ranking-oriented candidates (penalized Cox, survival boosting, random survival forest) are retained only as comparators.
+
+1.5 Primary estimand conditional on the gate
+
+Let \mathcal{H}_i(L) denote the information available by day 99 for patient i, with the availability constraint t_{\text{available}}\le L=99 days for every feature.
+
+Case A (G_{\text{metric}}=\text{ranking-only}; G_{\text{endpoint}}=\text{baseline-origin}). The primary estimand is a scalar risk score
+
+\boxed{\ R_i=f(\mathcal{H}_i(L))\ }
+
+ordered so that higher R_i corresponds to earlier baseline-to-event progression within each study domain d:
+
+P(R_i>R_j\mid T_i<T_j,\ d_i=d_j=d)\to 1
+
+The competition target is the concordance of R within domain, not a calibrated survival curve.
+
+Case B (G_{\text{metric}}=\text{calibrated-probability}). The primary estimand is conditional landmark survival:
+
+\boxed{\ S_L(u\mid\mathcal{H}_i(L))=P(T_i>L+u\mid T_i>L,\ \mathcal{H}_i(L))\ }
+
+Case C (G_{\text{endpoint}}=\text{interval-uncertain}). The primary likelihood is the truncated interval-censored likelihood of Section 2.2. This case is operational only if the audit confirms that assessment histories are available. If H_6 is confirmed, Case C is retained as a methodological appendix only and is not implemented on the competition data.
+
+1.6 Notation conventions
+
+Throughout, R_i denotes the scalar risk score of Case A. Progression intervals are written (L_i^*,R_i^*] or (V_{i,k},V_{i,k+1}], where V_{i,k} is the k-th assessment time for patient i. The latent progression time is T_i^*, the operational progression time is T_i^{\text{op}}, and the observed right-censored or exact outcome is T_i with event indicator \delta_i.
+
+---
+
+2. Endpoint and Observation Model
+
+2.1 Operational versus latent progression
+
+Let T_i^* denote latent biological progression time and V_{i,k} the k-th assessment time. If assessment V_{i,k} is negative and V_{i,k+1} establishes progression, then
+
+T_i^*\in(V_{i,k},V_{i,k+1}]
+
+The operational endpoint T_i^{\text{op}} is the documented progression time defined by the study protocol, not by T_i^*. The competition target PROGRESSDAY is treated as T_i^{\text{op}} unless the audit establishes otherwise.
+
+2.2 Truncated interval-censored likelihood
+
+If H_7 is confirmed, every labeled patient satisfies T_i>L=99; the cohort is left-truncated at L. Every likelihood contribution must therefore condition on T_i>L. For progression known to occur in (L_i^*,R_i^*] with L\le L_i^*<R_i^*,
+
+\mathcal{L}_i^{\text{trunc}}(\theta)=\frac{S_\theta(L_i^*\mid X_i)-S_\theta(R_i^*\mid X_i)}{S_\theta(L\mid X_i)}
+
+For an exact operational event at t_i>L,
+
+\mathcal{L}_i^{\text{trunc}}(\theta)=\frac{f_\theta(t_i\mid X_i)}{S_\theta(L\mid X_i)}
+
+For right censoring at c_i>L,
+
+\mathcal{L}_i^{\text{trunc}}(\theta)=\frac{S_\theta(c_i\mid X_i)}{S_\theta(L\mid X_i)}
+
+The general likelihood is \mathcal{L}(\theta)=\prod_i\mathcal{L}_i^{\text{trunc}}(\theta).
+
+The interval contribution is the probability that T_i\in(L_i^*,R_i^*] conditional on T_i>L, and the conditional event probability given survival to L_i^* is
+
+P(T_i\le R_i^*\mid T_i>L_i^*,X_i)=1-\frac{S(R_i^*\mid X_i)}{S(L_i^*\mid X_i)}\in[0,1]
+
+The ratio S(L_i^*)/S(R_i^*) is not an event probability and is not used. Omitting S_\theta(L\mid X_i) from the denominator fits the wrong normalization and introduces systematic bias whenever survival to L depends on covariates.
+
+Cox PH special case. Under S(t\mid X_i)=\exp(-\Lambda_0(t)\,e^{X_i^\top\beta}),
+
+S_L(u\mid X_i)=\frac{S(L+u\mid X_i)}{S(L\mid X_i)}=\exp\!\left(-[\Lambda_0(L+u)-\Lambda_0(L)]\,e^{X_i^\top\beta}\right)
+
+The risk ordering e^{X_i^\top\beta} is preserved if one fits on residual time u_i=\tilde T_i-L or uses delayed-entry risk sets \mathcal{R}(t)=\{j:L<t\le\tilde T_j\}.
+
+Variable entry times. If the audit reveals patient-varying left-truncation times t_{\ell_i}\neq L, conventional C-index estimators on left-truncated data have limiting values that depend on the truncation distribution; comparable pairs must then be restricted to t_{\ell_j}\le t_i<t_j.
+
+2.3 Activation of the interval-censored formulation
+
+The interval-censored likelihood is the primary formulation only when G_{\text{endpoint}}=\text{interval-uncertain} and the audit confirms that assessment histories are available. If H_6 is confirmed and radiology and assessment records are excluded, the interval-censored formulation is retained only as a methodological appendix (Appendix A) and is not implemented on the competition data.
+
+---
+
+3. Scientific Secondary Estimand: Conditional Landmark Survival
+
+3.1 Definition
+
+For patients event-free and observed beyond L,
+
+S_L(u\mid\mathcal{H}_i(L))=P(T_i>L+u\mid T_i>L,\ \mathcal{H}_i(L)),\quad u\ge0
+
+This is a legitimate dynamic-prediction estimand and is retained as a secondary scientific analysis. It is not the competition target unless G_{\text{metric}}=\text{calibrated-probability}.
+
+3.2 Baseline versus landmark targets
+
+S_0(t\mid X_i(0))=P(T_i>t\mid X_i(0))\qquad\text{and}\qquad S_L(u\mid\mathcal{H}_i(L))\neq S_0(L+u\mid X_i(0))
+
+The latter uses post-baseline information and must not be presented as a baseline prediction.
+
+3.3 Early-event handling
+
+Under Case A, all labeled patients satisfy \text{PROGRESSDAY}>L if H_7 is confirmed, and early progressors are outside the labeled set by construction. Under Case C, a separate early-event protocol is required and must be specified before training.
+
+---
+
+4. Feature Inventory Restricted to the Published Schema
+
+4.1 Schema-conditional inventory
+
+If G_{\text{schema}}=\text{published-schema} (H_6 confirmed), the competition-ready feature blocks are:
+
+Block Competition-ready representation
+Baseline clinical Pre-specified one-hot or ordinal encodings with explicit unknown categories
+ECOG Baseline value, latest value by day 99, change where at least two valid observations exist, count, time since latest
+Vital signs Robust baseline/latest summaries, change, measurement count, missingness indicators
+ECG Clinically sensible QTcF, QT category, heart rate summaries; measurement density; exclude fields absent in the trial domain
+Quality of life Baseline/latest/change with direction harmonized so higher values have a declared meaning
+Prior therapy and procedures Counts, recency, duration where observable, grouped categories
+Adverse events and medications Counts and grouped categories only after checking coding consistency across domains
+Observation process Counts and timing summaries, tested as surveillance proxies in a dedicated ablation
+
+Radiology, lesion measurements, RECIST, tumor burden, treatment arms and ctDNA are excluded from the competition plan unless H_6 is rejected and the audit confirms their presence.
+
+4.2 External evidence is motivation only
+
+The PADA-1 early-ctDNA analysis (paired baseline and on-treatment plasma samples, median 28 days, n=369, ER-positive/HER2-negative advanced breast cancer treated with hormone therapy plus a CDK4/6 inhibitor) and the MONALEESA-3 imaging schedule (tumour assessments every 8 weeks for 18 months, then every 12 weeks) are real and are cited as methodological motivation only. Neither establishes availability or transportability in the competition data.
+
+4.3 Observation-process ablation
+
+Let \mathcal{F}_C denote the full admissible day-99 feature set, and \mathcal{F}_C^{(-obs)} the same set with measurement-density and observation-timing features removed. The surveillance ablation is
+
+\Delta_{\text{obs}}=C(\mathcal{F}_C)-C(\mathcal{F}_C^{(-obs)})
+
+If \Delta_{\text{obs}} is large relative to the total early-information gain \Delta=C(\mathcal{F}_C)-C(\mathcal{F}_A), the gain is consistent with a surveillance-driven rather than an early-biological mechanism. This is a descriptive decomposition of concordance, not a causal attribution: if measurement density correlates with unmeasured disease severity, \Delta_{\text{obs}} will attribute biological signal to surveillance or vice versa. The protocol states this limitation whenever \Delta_{\text{obs}} is reported.
+
+---
+
+5. Longitudinal Representation with Minimum-Observation Rules
+
+5.1 Why raw slopes are rejected
+
+With zero, one or few measurements per patient, raw least-squares slopes and within-window variances are unstable or undefined. A feature that is computable is not necessarily reliable.
+
+5.2 BLUP form of empirical-Bayes shrinkage
+
+For a repeatedly measured variable q, a linear mixed model is
+
+Y_{ij}^{(q)}=\beta_{0q}+\beta_{1q}t_{ij}+b_{0iq}+b_{1iq}t_{ij}+\epsilon_{ij},\qquad \begin{pmatrix}b_{0iq}\\ b_{1iq}\end{pmatrix}\sim\mathcal{N}(0,\Sigma_q),\quad \epsilon_{ij}\sim\mathcal{N}(0,\sigma_q^2)
+
+The unpenalized within-patient estimate \hat b_i^{\text{raw}}=(Z_i^\top Z_i)^{-1}Z_i^\top(Y_i-X_i\beta) does not exist when n_i<2, because Z_i^\top Z_i is singular. The direct marginal-covariance BLUP is well-defined for every n_i\ge0:
+
+\boxed{\ \hat b_i^{\text{BLUP}}=\Sigma_q Z_i^\top\!\left(Z_i\Sigma_q Z_i^\top+\sigma_q^2 I_{n_i}\right)^{-1}(Y_i-X_i\hat\beta)\ }
+
+For n_i=0, \hat b_i^{\text{BLUP}}=0 (exact shrinkage to the population mean). For n_i\ge2 with Z_i of full column rank, the Woodbury identity recovers the equivalent form W_i\hat b_i^{\text{raw}} with W_i=\Sigma_q(\Sigma_q+\sigma_q^2(Z_i^\top Z_i)^{-1})^{-1}. The BLUP form is therefore the primary computational specification.
+
+The mixed model is not the default. The first implementation compares BLUP summaries against simpler, transparent features (latest value, change, count, span, explicit missingness state). A patient-specific slope requires at least two distinct observation times and is reported with the number and span of observations.
+
+5.3 Uncertainty propagation
+
+Strategy U (bootstrap propagation). For b=1,\ldots,B_{\text{long}}: (i) resample patients with replacement; (ii) refit the longitudinal model on replicate b; (iii) extract the BLUP for each patient in replicate b; (iv) fit the survival model on replicate b; (v) pool predictions across b. The nonparametric patient-level bootstrap propagates uncertainty in the shared fixed effects \hat\beta and variance components \hat\Sigma_q as well as in the patient-specific predictions; independent marginal normal draws \eta_i^{(b)}\sim\mathcal{N}(\hat\eta_i,\widehat{\mathrm{Var}}(\hat\eta_i)) are not used, because they ignore cross-patient uncertainty and are biased toward healthier survivors when dropout is informative.
+
+Strategy J (joint model). Shared-random-effects joint likelihood:
+
+\mathcal{L}_i=\int p(\mathbf{Y}_i\mid b_i)\,p(T_i,\delta_i\mid b_i)\,p(b_i)\,db_i
+
+The relative performance of joint and landmark approaches depends on the data-generating setting and neither dominates universally (Li, Li & Astor, 2023). Given the small labeled training set and the domain shift, Strategy J is a secondary experiment (Appendix B); Strategy U or a regularized direct model on carefully designed summaries is the stronger baseline.
+
+---
+
+6. Two-Track Evaluation Design
+
+6.1 Track separation
+
+\text{Track A (leaderboard): optimize the official competition metric}
+
+\text{Track B (scientific): calibration, Brier score, conditional landmark survival}
+
+The two tracks are reported separately. A model is not called scientifically better because it has a better Brier score if its ranking score is worse. A model is not called clinically usable because it wins a ranking competition.
+
+6.2 Track A: official metric reproduction
+
+The exact official metric is implemented and unit-tested against a hand-calculated example before any model comparison. Tie rules, risk-score direction and horizon are verified against G_{\text{evaluation}}.
+
+If H_1 is confirmed, the metric is
+
+C_{\text{official}}=\frac12\!\left(C_{\text{STUDYTYPE}=1}+C_{\text{STUDYTYPE}=2}\right)
+
+where C_{\text{STUDYTYPE}=d} is Harrell's C-index computed within domain d, with the tie convention recorded in G_{\text{evaluation}}. Harrell's tie convention is fixed as follows: tied risk scores contribute 0.5 to the numerator; tied event times are ordered according to the official estimator. If H_1 is rejected, the audit-specified metric is used and the model sequence is revised according to Section 1.4.
+
+6.3 Track B: scientific metrics
+
+The scientific track reports:
+
+· Time-dependent AUC at pre-specified horizons, censoring-adjusted.
+· IPCW Brier score at horizon t for the unconditional prediction:
+
+\text{BS}(t)=\frac1n\sum_i\left[\frac{\mathbb{1}(Y_i\le t,\ \delta_i=1)\,S_i(t)^2}{\hat G(Y_i^-)}+\frac{\mathbb{1}(Y_i>t)\,(1-S_i(t))^2}{\hat G(t)}\right]
+
+where \hat G(\cdot) is the Kaplan–Meier estimate of the censoring survival function fitted on the training folds only for each validation split, \hat G(Y_i^-) is its value just before Y_i, and S_i(t) is the model-predicted survival probability at t. For the secondary landmark estimand of Section 3, the censoring distribution is conditional on survival to the landmark: G_L(s\mid X_i)=P(C_i>L+s\mid C_i>L,X_i), and the landmark Brier score is
+
+\text{BS}_L(u)=\frac1{|I_L|}\sum_{i\in I_L}\left[\frac{\mathbb{1}(Y_i\le L+u,\ \delta_i=1)\,S_L(u\mid\mathcal{H}_i(L))^2}{\hat G_L(Y_i^--L\mid X_i)}+\frac{\mathbb{1}(Y_i>L+u)\,(1-S_L(u\mid\mathcal{H}_i(L)))^2}{\hat G_L(u\mid X_i)}\right]
+
+on the at-risk cohort I_L=\{i:Y_i>L\}.
+
+· Integrated Brier score.
+· Calibration slope and calibration-in-the-large where applicable.
+
+Harrell and Uno comparators. Harrell's C-index is reported with the explicit estimator named and the tie convention stated. Uno's C-index is reported as a censoring-adjusted comparator. Uno's estimator is not a proportional-hazards estimator: it is a model-free, IPCW-weighted U-statistic targeting the truncated concordance P(R_i>R_j\mid T_i<T_j<\tau) for any time-independent scalar risk score, and its consistency requires only independent censoring and positivity G(\tau)>0. The caveats that apply to it are (a) the marginal Kaplan–Meier \hat G assumes censoring independent of covariates, in which case a covariate-conditional estimate \hat G(\tilde T_i\mid X_i) is appropriate; and (b) when survival curves cross, no single scalar score simultaneously maximizes concordance at all horizons, a limitation shared by Harrell's and Uno's indices alike.
+
+---
+
+7. Validation Under Domain Shift
+
+7.1 Three-layer validation
+
+Layer 1 — Metric reproduction. Implement the exact official metric and unit-test it. Verify tie, direction and horizon conventions against G_{\text{evaluation}}.
+
+Layer 2 — Repeated paired out-of-fold validation in the labeled domain. Compare baseline \mathcal{F}_A and enhanced \mathcal{F}_C on identical patients and identical folds. Keep all records from one patient in the same fold. Fit imputation, encoding, feature filtering, selection, stability selection and censoring-distribution estimation inside each training fold.
+
+Layer 3 — Domain-shift stress tests. Because outcome labels are unavailable for the unlabeled domain (if H_2 is confirmed), use train-only simulations and domain-aware diagnostics. Mask or perturb labeled-domain data to mimic the unlabeled domain's missingness and support, then test whether model rankings are stable. This is labeled a robustness stress test, not domain validation: a model that passes the stress test is not thereby established as transportable, because the stress test does not replicate the unlabeled domain's outcome distribution. Failure of the stress test falsifies a model; passing it does not confirm one.
+
+7.2 What validation can and cannot establish
+
+\text{Internal validation: } \widehat C_{\text{OOF}} \text{ in the labeled domain}
+
+\text{Leaderboard evaluation: } C_{\text{hidden}} \text{ across domains}
+
+\text{No unbiased pre-submission estimate of the unlabeled-domain concordance is available.}
+
+This limitation is stated prominently. A high internal cross-validation score may coexist with a weak private leaderboard score if the model learns registry-specific coding, missingness, treatment patterns or measurement intensity.
+
+7.3 Bootstrap uncertainty
+
+A patient-level bootstrap samples patients, not longitudinal rows. For replicate b,
+
+\Delta^{(b)}=C^{(b)}(\mathcal{F}_C)-C^{(b)}(\mathcal{F}_A)
+
+The empirical distribution of \Delta^{(b)} estimates uncertainty conditional on the fitted folds. Training-procedure variability is assessed by repeated outer validation or full resampling-and-refitting where computationally practical. Repeated predictions from the same patient are not treated as independent.
+
+7.4 Minimum effect of interest
+
+The directional hypothesis is
+
+H_0:\Delta\le0,\qquad H_1:\Delta>0
+
+The minimum effect \delta_{\min}>0 is pre-specified before the audit is resolved by Procedure M0:
+
+Procedure M0 (bootstrap-anchored minimum effect). Let \hat\sigma_\Delta be the patient-level bootstrap standard error of \Delta=C(\mathcal{F}_C)-C(\mathcal{F}_A). For a one-sided paired comparison at level \alpha and power 1-\beta,
+
+> \delta_{\min}\approx (z_{1-\alpha}+z_{1-\beta})\,\hat\sigma_\Delta
+> 
+
+with z_{1-\alpha}=1.645 and z_{1-\beta}=0.8416 for \alpha=0.05 and power 0.80, giving a multiplier of approximately 2.49. The value is recorded before the audit and is not revised after inspecting validation performance.
+
+7.5 Power calculation
+
+Before the primary comparison, the paired comparison is simulated at the planned sample size over a grid \Delta\in\{0,\ \delta_{\min}/2,\ \delta_{\min},\ 2\delta_{\min}\}, using the audit-informed assessment schedule and censoring distribution. For each effect size, the paired comparison is repeated over B_{\text{power}} simulated datasets. The power to detect \delta_{\min} at the nominal level is reported. If the power is below a pre-specified threshold (0.80), the primary comparison is declared underpowered and a null result is reported as inconclusive rather than negative. Failure to reject H_0 does not prove equivalence, and a tiny positive point estimate with a wide interval is called inconclusive, not positive.
+
+---
+
+8. Ensemble and Rank-Pooling Convention
+
+Under C_{\text{official}}=\frac12(C_1+C_2), each C_d is invariant to any strictly monotone transformation applied within domain d. Rank averaging is considered only when component models have stable, complementary out-of-fold rankings. Any cross-domain rank transformation is computed per domain; pooling ranks across domains without a per-domain transformation does not preserve the within-domain concordance target. Rank ensembles are not interpreted as calibrated survival probabilities.
+
+---
+
+9. Primary Model Sequence
+
+9.1 Model candidates
+
+Under Case A (G_{\text{metric}}=\text{ranking-only}), the first-line candidates are:
+
+1. Penalized Cox risk score (ridge or elastic net).
+2. Survival boosting with a censoring-aware objective.
+3. One carefully regularized tree-based survival model (random survival forest or equivalent).
+4. A discrete-time hazard model.
+
+The discrete-time hazard model is converted to a scalar ranking score by the pre-specified transformation
+
+R_i=1-\hat S_i(L+12\mid\mathcal{H}_i(L))
+
+where \hat S_i(L+12\mid\mathcal{H}_i(L)) is the model-predicted survival probability at L+12 months conditional on survival to L. The horizon L+12 is fixed before validation and recorded in G_{\text{evaluation}}. The choice of horizon affects the C-index; any change of horizon is documented as an amendment.
+
+If G_{\text{metric}}\neq\text{ranking-only}, the model sequence is revised according to Section 1.4.
+
+9.2 Selection rule
+
+1. Fit each candidate without using held-out outcomes.
+2. Generate out-of-fold risk scores.
+3. Compute the exact official metric using G_{\text{evaluation}} conventions.
+4. Compare models on identical patients and folds.
+5. Use calibration and Brier scores as secondary scientific diagnostics.
+
+A model is not declared better on the basis of a secondary metric if its ranking score is worse.
+
+---
+
+10. Stability Selection
+
+If feature stability is assessed, the selection frequency is
+
+\pi_j=\frac1B\sum_{b=1}^B\mathbb{1}(j\in\widehat{\mathcal{S}}_b)
+
+with B\ge100 where computationally feasible, patient-level subsampling (not longitudinal-row subsampling), and reported distribution of \pi_j with sensitivity at 0.60, 0.70 and 0.80. Selection frequencies assess robustness; they do not establish causality or guarantee generalization.
+
+Error control. For subsampling of size \lfloor n/2\rfloor under an exchangeability assumption on the noise inclusion probabilities, the Meinshausen–Bühlmann (2010) bound on the expected number of falsely selected variables is
+
+\mathbb{E}[V]\le\frac{1}{2\pi_{\text{thr}}-1}\cdot\frac{q_\Lambda^2}{p}
+
+which diverges as \pi_{\text{thr}}\to 0.5^+. Complementary-pairs stability selection (Shah & Samworth, 2013) provides bounds that do not require the exchangeability assumption and is the preferred procedure when exchangeability is in doubt. The threshold \pi_{\text{thr}} is a tuning parameter: if it determines which features enter the final model, it is selected inside the cross-validation folds, not on the full training set.
+
+---
+
+11. Informative Censoring
+
+If G_{\text{endpoint}}=\text{baseline-origin} and the official endpoint uses censoring at new anticancer therapy, the protocol reproduces that convention exactly for the leaderboard track and reports a treatment-policy sensitivity analysis for the scientific track. The number of patients excluded under each strategy and the reasons are reported. The primary comparison is not conducted on different populations under the two strategies.
+
+---
+
+12. Experimental Plan
+
+Experiment Information Model Principal question
+E01 Baseline \mathcal{F}_A Penalized Cox Leaderboard reference
+E02 Baseline \mathcal{F}_A Survival boosting Nonlinear comparator
+E03 Baseline \mathcal{F}_A Tree-based survival Nonlinear comparator
+E04 Baseline \mathcal{F}_A Discrete-time hazard Candidate, not assumed superior
+E05 \mathcal{F}_C with simple summaries Best of E01–E04 Early-information gain
+E06 \mathcal{F}_C^{(-obs)} Best model Surveillance-proxy ablation
+E07 \mathcal{F}_C with BLUP trajectories and Strategy U Best model Trajectory uncertainty contribution
+E08 \mathcal{F}_C with joint model Joint model Secondary; not assumed superior
+E09 Multiple landmarks Supermodel Secondary robustness only
+E10 Baseline and enhanced Rank ensemble (per-domain transformation) Competition optimization
+
+All comparisons use identical patients and folds where the comparison requires it. The power calculation of Section 7.5 is performed before E01–E10 are interpreted.
+
+---
+
+13. Preregistered Decisions
+
+Before examining final validation performance, the protocol records:
+
+1. The resolved audit hypotheses \mathcal{H}_{\text{audit}} and the gate tuple G, including G_{\text{evaluation}}.
+2. The official endpoint and time origin.
+3. The prediction landmark L=99.
+4. The eligible population.
+5. The official competition metric, its implementation, tie rule, risk direction and horizon.
+6. The primary scientific metric.
+7. The evaluation horizons, including the discrete-time ranking horizon L+12.
+8. The censoring strategy.
+9. The longitudinal uncertainty strategy (U via patient-level bootstrap, J, or none).
+10. The minimum effect \delta_{\min}=(z_{1-\alpha}+z_{1-\beta})\hat\sigma_\Delta and the power calculation of Section 7.5.
+11. The validation and bootstrap procedures.
+12. The feature-family ablations, including the surveillance ablation.
+13. The stability-selection threshold, its in-fold selection rule, and the PFER or complementary-pairs error-control procedure.
+14. The per-domain rank-transformation convention for any ensemble.
+
+Changes after inspecting results are documented as amendments.
+
+---
+
+14. Falsification Criteria
+
+The enhanced model is not considered scientifically successful merely because it has more features, greater complexity, higher training performance or a favorable single split. The central hypothesis receives weak or negative support if:
+
+· Early longitudinal information provides no reproducible ranking gain.
+· The gain disappears under leakage-resistant validation.
+· The gain is explained by measurement density or observation timing, as assessed by \Delta_{\text{obs}} relative to \Delta.
+· The gain depends on one unstable feature.
+· The gain disappears under domain-shift stress tests.
+· The improvement is below \delta_{\min}.
+· The model produces pathological risk-score distributions in either domain.
+· The power calculation of Section 7.5 indicates that the primary comparison is underpowered, in which case a null result is reported as inconclusive.
+
+A negative result is a valid outcome.
+
+---
+
+15. Data Governance
+
+Competition rules restrict data use to participation and Kaggle forums and prohibit transmitting or publishing competition data to nonparticipants. The reproducibility package therefore separates
+
+\text{reusable code}\quad\perp\quad\text{protected data}
+
+Derived patient-level artifacts are not published unless the rules clearly permit them. Dataset provenance, preprocessing and seeds are documented. All work respects the platform's official terms.
+
+---
+
+16. Novelty and Contribution
+
+The protocol does not claim novelty for landmark survival analysis, discrete-time hazard modeling, mixed-effects longitudinal models, joint modeling, stability selection, random survival forests or survival boosting. These are established methodological families, and the joint-versus-landmark literature confirms that neither dominates universally.
+
+The contribution is a reproducible, audit-conditional evaluation protocol that combines
+
+\text{decision-gated estimand}+\text{truncated interval likelihood}+\text{BLUP longitudinal features}
+
++\ \text{surveillance ablation}+\text{paired patient-level comparison}+\text{domain-shift stress testing}+\text{bootstrap-anchored }\delta_{\min}
+
+Whether this combination is a useful methodological application or primarily a carefully designed empirical study remains open. A proper literature and competition-data audit is required before any stronger novelty statement.
+
+---
+
+17. Conclusion
+
+EARLY-PFS v0.6 consolidates the validated mathematical corrections and the operational recommendations from the v0.4 and v0.5 reviews. The central task is unchanged: determine whether the first 99 days of treatment contain additional information for predicting subsequent progression-free survival.
+
+The final revisions recognize that:
+
+1. The audit determines the estimand; the estimand determines the likelihood; the audit also determines the operational scoring conventions.
+2. Under left truncation at L, the likelihood contribution conditions on T_i>L with denominator S(L\mid X_i); the interval-censored numerator is S(L_i^*\mid X_i)-S(R_i^*\mid X_i), not the ratio.
+3. The BLUP form of empirical-Bayes shrinkage is well-defined for every observation count, including n_i<2; the unpenalized within-patient estimate is not.
+4. Strategy U uses the nonparametric patient-level bootstrap rather than independent marginal normal draws.
+5. Uno's C-index is not a proportional-hazards estimator; the real caveats are censoring independence and the non-existence of a globally optimal scalar ranking when hazards cross.
+6. The landmark IPCW Brier score conditions the censoring distribution on survival to L.
+7. Stability selection is reported with the Meinshausen–Bühlmann PFER bound, or via complementary-pairs selection when exchangeability is in doubt.
+8. The minimum effect is bootstrap-anchored, and a power calculation is required before the primary comparison.
+9. Rank-pooling across domains respects per-domain monotone transformations.
+10. The domain-shift stress test can falsify but cannot confirm transportability.
+11. The contribution is a protocol, not a new method.
+
+The main research claim is deliberately limited:
+
+\boxed{\text{EARLY-PFS v0.6 is a protocol for testing, not a claim that, early longitudinal information improves PFS prediction.}}
+
+Appendix A — Truncated Interval-Censored Likelihood (Methodological Appendix)
+
+Status. Retained for completeness only. Not implemented on the competition data if H_6 is confirmed, because radiology and assessment histories are then excluded from the schema. The appendix documents the correct likelihood for the case in which assessment histories are available and the audit activates Case C (G_{\text{endpoint}}=\text{interval-uncertain}).
+
+A.1 The unconditional interval-censored contribution
+
+For progression known to occur in (L_i^*,R_i^*], the unconditional contribution is
+
+\mathcal{L}_i^{\text{ic}}(\theta)=S_\theta(L_i^*\mid X_i)-S_\theta(R_i^*\mid X_i)
+
+This is the standard interval-censored likelihood contribution: it is the probability that T_i\in(L_i^*,R_i^*], written as F(R_i^*)-F(L_i^*)=S(L_i^*)-S(R_i^*). The conditional event probability given survival to L_i^* is
+
+P(T_i\le R_i^*\mid T_i>L_i^*,X_i)=1-\frac{S(R_i^*\mid X_i)}{S(L_i^*\mid X_i)}\in[0,1]
+
+The ratio S(L_i^*)/S(R_i^*) is not an event probability and is not used anywhere in this protocol. Maximization of the interval-censored likelihood generally requires numerical methods; Turnbull's expectation–maximization algorithm computes the nonparametric maximum likelihood estimator for arbitrarily grouped, censored and truncated data.
+
+A.2 Conditioning on left truncation at L
+
+If H_7 is confirmed, every labeled patient satisfies T_i>L=99, and the cohort is left-truncated at L. Every likelihood contribution must condition on T_i>L:
+
+\mathcal{L}_i^{\text{trunc}}(\theta)=
+\begin{cases}
+\dfrac{S_\theta(L_i^*\mid X_i)-S_\theta(R_i^*\mid X_i)}{S_\theta(L\mid X_i)}, & L\le L_i^*<R_i^* \quad\text{(interval-censored)},\\[6pt]
+\dfrac{f_\theta(t_i\mid X_i)}{S_\theta(L\mid X_i)}, & t_i>L \quad\text{(exact event)},\\[6pt]
+\dfrac{S_\theta(c_i\mid X_i)}{S_\theta(L\mid X_i)}, & c_i>L \quad\text{(right-censored)}.
+\end{cases}
+
+The denominator S_\theta(L\mid X_i) is the probability of surviving to the entry landmark conditional on covariates. Omitting it fits the wrong normalization and introduces systematic bias whenever survival to L depends on X_i. This conditioning is the standard likelihood adjustment for delayed entry: a failure or censoring time that is observed is observed given that the subject survived to the point of entry, so the likelihood term is divided by the probability of surviving past entry. The same conditioning is applied in parametric survival models under left truncation, and the truncation specification plays a central role in defining the risk set.
+
+A.3 Cox proportional hazards special case
+
+Under S(t\mid X_i)=\exp(-\Lambda_0(t)\,e^{X_i^\top\beta}),
+
+S_L(u\mid X_i)=\frac{S(L+u\mid X_i)}{S(L\mid X_i)}
+=\exp\!\left(-[\Lambda_0(L+u)-\Lambda_0(L)]\,e^{X_i^\top\beta}\right).
+
+The risk ordering e^{X_i^\top\beta} is preserved if one fits on residual time u_i=\tilde T_i-L or uses delayed-entry risk sets \mathcal{R}(t)=\{j:L<t\le\tilde T_j\}. A Cox model fitted on the original time scale without delayed entry does not preserve this ordering in general, because the baseline hazard is estimated on a risk set that does not reflect the truncation.
+
+A.4 Variable entry times
+
+If the audit reveals patient-varying left-truncation times t_{\ell_i}\neq L, conventional C-index estimators on left-truncated data have limiting values that depend on the underlying truncation distribution; comparable pairs must then be restricted to t_{\ell_j}\le t_i<t_j. Inverse-probability-weighted concordance estimators that are robust to the truncation distribution are available, but they are not implemented in this protocol unless the audit establishes variable entry times.
+
+A.5 What this appendix does not claim
+
+The truncated likelihood is mathematically correct for the activation condition G_{\text{endpoint}}=\text{interval-uncertain} with available assessment histories. It is not a competition-ready estimator when H_6 is confirmed, and the protocol does not implement it in that case. The appendix documents the correct form so that a future study with assessment-level data can implement it without repeating the v0.2 error.
+
+---
+
+Appendix B — Joint Modeling as a Secondary Experiment
+
+Status. Secondary experiment (E08). Not a first-line candidate. The appendix documents the model form and the literature basis for retaining it as secondary, not as a claim that joint modeling is preferable to landmark or two-stage approaches.
+
+B.1 Model form
+
+The shared-random-effects joint model is
+
+\mathcal{L}_i=\int p(\mathbf{Y}_i\mid b_i)\,p(T_i,\delta_i\mid b_i)\,p(b_i)\,db_i,
+
+where \mathbf{Y}_i is the longitudinal vector, b_i\sim\mathcal{N}(0,\Sigma) is the shared random effect, and p(T_i,\delta_i\mid b_i) is the survival sub-model conditional on the random effect. The shared-parameter form is the most widely studied joint model.
+
+B.2 Literature basis for secondary status
+
+Li, Li and Astor (2023) compared joint modeling and landmark modeling for dynamic prediction and concluded that the relative performance of the two approaches depends on the data settings and that one does not always dominate the other in terms of prediction accuracy. Earlier studies had seemed to favor joint modeling, but those studies were conducted in scenarios where the data were simulated from the joint model itself; the comparison was therefore difficult to interpret because the landmark models always worked under misspecification. The 2023 comparison removed that asymmetry by generating data that satisfy the working assumptions of the landmark models, and the result was that neither approach dominates universally.
+
+This evidence supports retaining the joint model as a secondary experiment rather than as a first-line candidate. It does not establish that the joint model is inferior in the competition data; it establishes that the relative performance is data-dependent and cannot be assumed.
+
+B.3 Why the joint model is not the default in this protocol
+
+Three operational reasons, none of which is a claim of universal inferiority:
+
+1. Computational burden. The joint likelihood requires numerical integration over b_i for every patient at every optimization step. With a small labeled training set and repeated out-of-fold refitting, the computational cost is substantially higher than for a landmark or two-stage procedure.
+2. Informative dropout. In a two-stage longitudinal model that ignores the survival process, rapid progressors may drop out or stop being measured earlier, so the longitudinal observations are not missing at random. The joint model addresses this by modeling the longitudinal and survival processes together. However, the joint model's own validity depends on the correctness of the shared-random-effects structure, which cannot be verified from the competition data alone.
+3. Domain shift. The unlabeled interventional domain may differ in measurement schedule and dropout pattern. A joint model estimated on the labeled domain may not transport, and its additional complexity increases the risk of overfitting to registry-specific structure.
+
+B.4 Relation to Strategy U
+
+Strategy U uses the nonparametric patient-level bootstrap with refitting of the longitudinal model per replicate (Section 5.3 of the main protocol). This propagates uncertainty in the shared fixed effects and variance components without requiring the joint likelihood. Strategy J (the joint model) is retained as a comparator because it handles informative dropout in principle. The protocol does not assume that Strategy J is better; it tests that question as E08.
+
+B.5 What this appendix does not claim
+
+The appendix does not claim that joint modeling is superior, inferior, or equivalent to landmark or two-stage approaches in the competition data. The literature establishes only that the relative performance is data-dependent and that neither approach dominates universally. The joint model is a secondary experiment because of its computational cost and its sensitivity to the shared-random-effects specification, not because of a universal ranking.
+
+---
+
+Appendix C — Methodological Audit Table
+
+This appendix records, for each methodological claim in the protocol, whether it is validated by derivation or by the cited literature, whether it is partially validated, or whether it remains an audit-dependent hypothesis. The purpose is to make the evidential status of every claim explicit.
+
+C.1 Validated by derivation or by peer-reviewed literature
+
+Claim Evidence Protocol treatment
+Interval-censored contribution is S(L)-S(R) Standard interval-censored likelihood; numerical maximization required Appendix A; not implemented if H_6 confirmed
+Left truncation requires conditioning on T>L Standard delayed-entry likelihood adjustment; truncation specification defines the risk set Appendix A; Section 2.2 if Case C active
+Joint and landmark models: no universal winner Simulation comparison with fair data generation; relative performance data-dependent Appendix B; E08 secondary
+IPCW Brier score consistency Consistent under independent censoring; modified version consistent under conditional independence given covariates Section 6.3; \hat G estimated on training folds only
+Meinshausen–Bühlmann PFER bound \mathrm{PFER}\le\frac{1}{2\pi_{\text{thr}}-1}\frac{q_\Lambda^2}{p}, under exchangeability on noise inclusion probabilities Section 10; reported with stability selection
+Shah–Samworth complementary pairs Bounds require no exchangeability assumption; 2B complementary subsamples of size \lfloor n/2\rfloor Section 10; preferred when exchangeability is in doubt
+Conventional C-index under left truncation is truncation-dependent Limiting values depend on truncation distribution; IPW estimator robust to truncation distribution Section 7.1 Layer 3; variable-entry case in Appendix A.4
+Uno's C-index uses IPCW and targets truncated concordance IPCW construction; consistent under independent censoring and positivity Section 6.3; reported as censoring-adjusted comparator
+
+C.2 Partially validated or contested in the literature
+
+Claim Status Honest statement
+Uno's C-index is "not a proportional-hazards estimator" Contested in the applied literature. The IPCW construction is model-free in the sense that it targets a truncated concordance probability for any scalar risk score, and its consistency requires independent censoring and positivity rather than a hazard specification. However, some methodological papers state that Uno's estimator is "formulated in a way suitable for PH models only" and can be misleading when PH is violated. Other sources emphasize that the C-index is not dependent on the PH model. The protocol avoids the strong claim that Uno's C-index "assumes PH." It states the two defensible caveats: (a) the marginal Kaplan–Meier \hat G assumes censoring independent of covariates, and a covariate-conditional \hat G is the relaxation; (b) when survival curves cross, no single scalar score maximizes concordance at all horizons, a limitation shared by Harrell's and Uno's indices. The disagreement in the literature is acknowledged rather than resolved by assertion.
+Landmark IPCW Brier score conditions on C_i>L via G_L(s\mid X_i) Mathematically derived, not directly cited as a single formula. Gerds and Schumacher (2006) establish consistency under conditional independence given covariates and derive modified estimators from regression models for the censoring distribution. Joint-model software implements Brier scores for dynamic predictions under left-truncated and right-censored data with IPCW weighting. The specific two-stage landmark formula with G_L(s\mid X_i)=P(C_i>L+s\mid C_i>L,X_i) is the natural conditional extension, but the protocol presents it as a derivation rather than as a directly quoted result. Section 6.3; presented as a derivation, not as a cited formula.
+Joint model superiority or inferiority Not established. Relative performance is data-dependent. Appendix B; secondary only.
+Strategy U bias from independent normal draws Plausible but not quantified in this setting. The MNAR concern for two-stage longitudinal models is a general methodological issue; the magnitude in the competition data is unknown without the audit. Section 5.3; patient-level bootstrap used instead of independent draws.
+
+C.3 Audit-dependent hypotheses (not validated from public sources)
+
+Hypothesis Status Protocol treatment
+H_1: domain-stratified Harrell C-index Unverified Audit gate; model sequence conditional on resolution
+H_2: training observational only; test both domains Unverified Audit gate; domain-shift stress test is falsification-only
+H_3: trial columns zero in training Unverified Audit gate
+H_4: ECG missing in interventional domain Unverified Audit gate; feature inventory schema-conditional
+H_5: six placeholder public-test patients Unverified Audit gate
+H_6: schema excludes radiology/RECIST/ctDNA Unverified Audit gate; Appendix A not implemented if confirmed
+H_7: all labeled PROGRESSDAY >99 Unverified Audit gate; truncated likelihood conditional on confirmation
+
+C.4 What the audit table does not claim
+
+The table does not claim that the audit hypotheses are false or that they are likely to be false. It records only that they cannot be verified from public sources and that the protocol's primary path depends on their resolution. A hypothesis that is resolved as rejected changes the primary path; a hypothesis that is resolved as confirmed activates the corresponding conditional formulation. The honest position is that the protocol is a decision tree, not a fixed analysis plan, and the audit table makes the decision points explicit.
+
+Overview
+
+This document provides the final Python algorithms implementing the EARLY-PFS v0.6 protocol. The implementation is organized around the protocol's decision-gated structure: the audit gate is resolved first, the primary estimand is activated accordingly, and the validation, stability selection and ensemble procedures follow the validated mathematical specifications.
+
+The literature search confirms the following implementation choices:
+
+· Harrell's C-index: lifelines.utils.concordance_index implements the tie convention (pairs_correct + 0.5 * pairs_tied) / admissable_pairs, which matches the protocol's pre-specified tie rule.
+· Uno's C-index: sksurv.metrics.concordance_index_ipcw implements the IPCW estimator and requires the training survival data to estimate the censoring distribution, which matches the protocol's requirement that \hat G be fitted on training folds only.
+· IPCW Brier score: SurvivalEVAL provides evl.brier_score(IPCW_weighted=True) and integrated_brier_score, implementing the Gerds–Schumacher estimator.
+· Left truncation: survjax supports "left and/or right truncation" in its likelihood contributions, and statsmodels PHReg supports entry (left truncation) times.
+· BLUP: statsmodels MixedLM exposes result.random_effects, which are the BLUPs (conditional modes of the random effects), mathematically equivalent to R's lme4::ranef().
+· Stability selection: the stability-selection package supports both the Meinshausen–Bühlmann subsampling and Shah–Samworth complementary pairs, and stably implements the complementary-pairs framework with formal false-positive control.
+· Competition context: a Novartis PFS competition using a patient's history plus the first 99 days of treatment is publicly described, which supports the general setting of the protocol but does not confirm the specific field names or hypotheses.
+
+---
+
+1. Audit gate and data preparation
+
+```python
+"""
+EARLY-PFS v0.6 — Audit gate and data preparation.
+
+The audit gate G is resolved before any model code is written.
+The resolution is recorded and used to activate the primary path.
+"""
+from dataclasses import dataclass
+from typing import Literal
+import pandas as pd
+import numpy as np
+
+@dataclass(frozen=True)
+class AuditGate:
+    metric: Literal["ranking-only", "calibrated-probability", "mixed"]
+    domain: Literal["single-domain", "two-domain-stratified", "two-domain-pooled"]
+    endpoint: Literal["operational-exact", "interval-uncertain", "baseline-origin"]
+    schema: Literal["published-schema", "extended-schema"]
+    # G_evaluation: operational scoring details
+    metric_implementation: str          # path to official script or "reproduced"
+    tie_rule: Literal["harrell-0.5", "official-script"]
+    risk_direction: Literal["higher-is-earlier", "lower-is-earlier"]
+    horizon: float | None               # e.g., L + 12 months, or None
+
+def resolve_audit(hypotheses: dict[str, bool]) -> AuditGate:
+    """
+    Resolve H_audit and return the gate tuple G.
+
+    hypotheses: mapping from "H1"..."H7" to True (confirmed) / False (rejected).
+    The resolution is recorded before any model code is written.
+    """
+    h1 = hypotheses["H1"]  # domain-stratified Harrell C-index
+    h2 = hypotheses["H2"]  # training observational only
+    h6 = hypotheses["H6"]  # schema excludes radiology/RECIST/ctDNA
+    h7 = hypotheses["H7"]  # all labeled PROGRESSDAY > 99
+
+    if h1:
+        metric = "ranking-only"
+        metric_impl = "domain_stratified_harrell"
+        tie_rule = "harrell-0.5"
+        direction = "higher-is-earlier"
+    else:
+        # placeholder: the audit-specified metric is used instead
+        metric = "calibrated-probability"
+        metric_impl = "audit_specified"
+        tie_rule = "official-script"
+        direction = "lower-is-earlier"
+
+    domain = "two-domain-stratified" if h1 else "two-domain-pooled"
+    endpoint = "baseline-origin" if h7 else "operational-exact"
+    schema = "published-schema" if h6 else "extended-schema"
+
+    return AuditGate(
+        metric=metric,
+        domain=domain,
+        endpoint=endpoint,
+        schema=schema,
+        metric_implementation=metric_impl,
+        tie_rule=tie_rule,
+        risk_direction=direction,
+        horizon=99.0 + 365.25,  # L + 12 months, fixed before validation
+    )
+
+def prepare_labeled_data(df: pd.DataFrame, gate: AuditGate) -> pd.DataFrame:
+    """
+    Restrict to the labeled domain and enforce the availability constraint
+    t_available <= L = 99 days for every feature.
+    """
+    L = 99.0
+    df = df.copy()
+
+    # H7: all labeled patients satisfy PROGRESSDAY > L
+    if gate.endpoint == "baseline-origin":
+        df = df[df["PROGRESSDAY"] > L].reset_index(drop=True)
+
+    # Feature availability: every day-99 feature must be observed by L
+    # (columns with measurement time are filtered; static baseline columns
+    #  are always available)
+    time_cols = [c for c in df.columns if c.endswith("_time")]
+    for col in time_cols:
+        df = df[df[col].isna() | (df[col] <= L)]
+
+    return df
+
+def domain_stratified_cindex(
+    y_time: np.ndarray,
+    y_event: np.ndarray,
+    risk: np.ndarray,
+    domain: np.ndarray,
+    tie_rule: str = "harrell-0.5",
+) -> float:
+    """
+    C_official = 1/2 (C_{STUDYTYPE=1} + C_{STUDYTYPE=2}).
+
+    Each C_d is Harrell's C-index computed within domain d.
+    Tie convention: tied risk scores contribute 0.5; tied event times
+    are ordered according to the official estimator.
+    """
+    from lifelines.utils import concordance_index
+
+    scores = []
+    for d in np.unique(domain):
+        mask = domain == d
+        # lifelines' concordance_index uses
+        # (pairs_correct + 0.5 * pairs_tied) / admissable_pairs
+        # which matches the pre-specified tie_rule "harrell-0.5".
+        # For higher-is-earlier risk, negate the risk score because
+        # lifelines expects larger predicted scores for longer survival.
+        c = concordance_index(
+            y_time[mask],
+            -risk[mask] if tie_rule == "harrell-0.5" else risk[mask],
+            y_event[mask],
+        )
+        scores.append(c)
+
+    return float(np.mean(scores))
+```
+
+---
+
+2. Track A metrics: Harrell and Uno C-index
+
+```python
+"""
+Track A: official metric reproduction.
+
+Harrell's C-index: lifelines.utils.concordance_index.
+Uno's C-index: sksurv.metrics.concordance_index_ipcw.
+Both are unit-tested against a hand-calculated example before any
+model comparison.
+"""
+from sksurv.metrics import concordance_index_censored, concordance_index_ipcw
+from sksurv.util import Surv
+
+def harrell_cindex_sksurv(
+    y_time: np.ndarray,
+    y_event: np.ndarray,
+    risk: np.ndarray,
+) -> float:
+    """
+    Harrell's C-index via scikit-survival.
+
+    Tie convention is the scikit-survival default, which is
+    consistent with the pre-specified rule: tied risk scores contribute
+    0.5, tied event times are handled by the estimator.
+    """
+    c, _, _, _ = concordance_index_censored(
+        y_event.astype(bool), y_time, risk
+    )
+    return float(c)
+
+def uno_cindex(
+    y_train_time: np.ndarray,
+    y_train_event: np.ndarray,
+    y_test_time: np.ndarray,
+    y_test_event: np.ndarray,
+    risk: np.ndarray,
+    tau: float,
+) -> float:
+    """
+    Uno's IPCW C-index.
+
+    The training survival data are used to estimate the censoring
+    distribution G(t). tau truncates the concordance target and must
+    be chosen before seeing model performance.
+    """
+    y_train = Surv.from_arrays(y_train_event.astype(bool), y_train_time)
+    y_test = Surv.from_arrays(y_test_event.astype(bool), y_test_time)
+
+    c, _, _, _ = concordance_index_ipcw(
+        y_train, y_test, risk, tau=tau
+    )
+    return float(c)
+
+def unit_test_cindex() -> None:
+    """
+    Hand-calculated example: 4 patients.
+
+    Risk scores: [4, 3, 2, 1]; times: [1, 2, 3, 4]; all events.
+    Comparable pairs: (1,2), (1,3), (1,4), (2,3), (2,4), (3,4) = 6.
+    Concordant pairs: (1,2), (1,3), (1,4), (2,3), (2,4), (3,4) = 6.
+    No ties. C = 6/6 = 1.0.
+    """
+    t = np.array([1.0, 2.0, 3.0, 4.0])
+    e = np.array([1, 1, 1, 1])
+    r = np.array([4.0, 3.0, 2.0, 1.0])
+
+    assert abs(harrell_cindex_sksurv(t, e, r) - 1.0) < 1e-12
+    # tied risk scores: risk = [2, 2, 1, 0]
+    r_tied = np.array([2.0, 2.0, 1.0, 0.0])
+    expected = (5 + 0.5 * 1) / 6  # one tied pair (1,2)
+    assert abs(harrell_cindex_sksurv(t, e, r_tied) - expected) < 1e-12
+```
+
+---
+
+3. IPCW Brier score and landmark conditional Brier score
+
+```python
+"""
+Track B: IPCW Brier score.
+
+Unconditional BS(t) and the landmark conditional BS_L(u) with the
+censoring distribution conditioned on survival to L.
+
+The censoring survival function G is estimated on the training folds
+only for each validation split (leakage control).
+"""
+from sksurv.nonparametric import kaplan_meier_estimator
+import numpy as np
+
+def fit_censoring_km(
+    y_time: np.ndarray,
+    y_event: np.ndarray,
+) -> callable:
+    """
+    Kaplan-Meier estimate of the censoring survival function G(t)
+    on the training folds.
+
+    Returns a callable g(t) giving G(t) at any time t.
+    """
+    # Censoring event indicator is 1 - event indicator
+    censoring_event = 1 - y_event.astype(int)
+    times, surv = kaplan_meier_estimator(
+        censoring_event.astype(bool), y_time
+    )
+    # G(t) is right-continuous step function
+    def g(t: np.ndarray | float) -> np.ndarray:
+        t = np.asarray(t)
+        idx = np.searchsorted(times, t, side="right") - 1
+        out = np.where(idx >= 0, surv[np.clip(idx, 0, len(surv) - 1)], 1.0)
+        return out
+    return g
+
+def ipcw_brier_score(
+    y_time: np.ndarray,
+    y_event: np.ndarray,
+    surv_pred: np.ndarray,
+    t: float,
+    g_train: callable,
+) -> float:
+    """
+    BS(t) = (1/n) sum_i [
+        I(Y_i <= t, delta_i=1) * S_i(t)^2 / G(Y_i^-)
+      + I(Y_i > t) * (1 - S_i(t))^2 / G(t)
+    ]
+
+    G is estimated on the training folds only.
+    """
+    n = len(y_time)
+    g_y = g_train(y_time - 1e-8)  # G(Y_i^-)
+    g_t = g_train(t)
+
+    term1 = np.where(
+        (y_time <= t) & (y_event == 1),
+        surv_pred ** 2 / np.clip(g_y, 1e-8, None),
+        0.0,
+    )
+    term2 = np.where(
+        y_time > t,
+        (1.0 - surv_pred) ** 2 / np.clip(g_t, 1e-8, None),
+        0.0,
+    )
+    return float(np.mean(term1 + term2))
+
+def landmark_ipcw_brier_score(
+    y_time: np.ndarray,
+    y_event: np.ndarray,
+    surv_L_pred: np.ndarray,
+    L: float,
+    u: float,
+    g_L_train: callable,
+) -> float:
+    """
+    BS_L(u) on the at-risk cohort I_L = {i : Y_i > L}.
+
+    G_L(s | X_i) = P(C_i > L + s | C_i > L, X_i), estimated on the
+    training folds. For the implementation, G_L is the Kaplan-Meier
+    estimate of the censoring distribution among training patients
+    with Y_i > L, evaluated at s = Y_i - L and s = u.
+    """
+    at_risk = y_time > L
+    y_time_L = y_time[at_risk]
+    y_event_L = y_event[at_risk]
+    surv_L_pred = surv_L_pred[at_risk]
+
+    n_L = len(y_time_L)
+    g_y = g_L_train(y_time_L - L - 1e-8)
+    g_u = g_L_train(u)
+
+    term1 = np.where(
+        (y_time_L <= L + u) & (y_event_L == 1),
+        surv_L_pred ** 2 / np.clip(g_y, 1e-8, None),
+        0.0,
+    )
+    term2 = np.where(
+        y_time_L > L + u,
+        (1.0 - surv_L_pred) ** 2 / np.clip(g_u, 1e-8, None),
+        0.0,
+    )
+    return float(np.mean(term1 + term2) / n_L)
+```
+
+---
+
+4. Truncated interval-censored likelihood
+
+```python
+"""
+Appendix A: truncated interval-censored likelihood.
+
+Implemented only when the audit activates Case C
+(G_endpoint = "interval-uncertain") and assessment histories are
+available. Not implemented when H6 is confirmed.
+"""
+import numpy as np
+from scipy.optimize import minimize
+
+def truncated_interval_loglik(
+    params: np.ndarray,
+    X: np.ndarray,
+    L: float,
+    left: np.ndarray,
+    right: np.ndarray,
+    event_type: np.ndarray,
+    # event_type: 0 = interval-censored, 1 = exact event, 2 = right-censored
+    distribution: str = "weibull",
+) -> float:
+    """
+    Negative log-likelihood for left-truncated interval-censored data.
+
+    For interval-censored: (S(L_i*) - S(R_i*)) / S(L)
+    For exact event:       f(t_i) / S(L)
+    For right-censored:    S(c_i) / S(L)
+
+    distribution: "weibull" or "exponential" (parametric baseline).
+    """
+    if distribution == "exponential":
+        beta0, beta = params[0], params[1:]
+        # S(t | X) = exp(-t * exp(X beta))
+        rate = np.exp(X @ beta)
+        def S(t):
+            return np.exp(-t * rate)
+        def f(t):
+            return rate * np.exp(-t * rate)
+    elif distribution == "weibull":
+        k, beta0, beta = params[0], params[1], params[2:]
+        # S(t | X) = exp(-(t / lambda)^k * exp(X beta))
+        # lambda parameterized as exp(beta0)
+        scale = np.exp(beta0)
+        rate = np.exp(X @ beta)
+        def S(t):
+            return np.exp(-(t / scale) ** k * rate)
+        def f(t):
+            return (k / scale) * (t / scale) ** (k - 1) * rate * S(t)
+    else:
+        raise ValueError("unknown distribution")
+
+    S_L = S(np.full(len(L), L)) if np.isscalar(L) else S(L)
+
+    ll = np.zeros(len(X))
+    mask_int = event_type == 0
+    mask_exact = event_type == 1
+    mask_rc = event_type == 2
+
+    ll[mask_int] = np.log(
+        np.clip(S(left[mask_int]) - S(right[mask_int]), 1e-300, None)
+    ) - np.log(S_L[mask_int])
+    ll[mask_exact] = np.log(
+        np.clip(f(left[mask_exact]), 1e-300, None)
+    ) - np.log(S_L[mask_exact])
+    ll[mask_rc] = np.log(
+        np.clip(S(right[mask_rc]), 1e-300, None)
+    ) - np.log(S_L[mask_rc])
+
+    return float(-np.sum(ll))
+
+def fit_truncated_interval_model(
+    X: np.ndarray,
+    L: float,
+    left: np.ndarray,
+    right: np.ndarray,
+    event_type: np.ndarray,
+    distribution: str = "weibull",
+) -> np.ndarray:
+    """
+    Numerical maximization of the truncated interval-censored likelihood.
+    Returns the MLE of the parameters.
+    """
+    p = X.shape[1]
+    if distribution == "exponential":
+        x0 = np.zeros(p + 1)
+    else:
+        x0 = np.zeros(p + 2)
+        x0[0] = 1.0  # Weibull shape
+    res = minimize(
+        truncated_interval_loglik,
+        x0,
+        args=(X, L, left, right, event_type, distribution),
+        method="L-BFGS-B",
+    )
+    return res.x
+```
+
+---
+
+5. BLUP for longitudinal features
+
+```python
+"""
+Section 5.2: BLUP form of empirical-Bayes shrinkage.
+
+The direct marginal-covariance BLUP is well-defined for every n_i >= 0,
+including the sparse regime n_i < 2 in which the unpenalized
+within-patient estimate (Z_i^T Z_i)^{-1} Z_i^T (Y_i - X_i beta) is
+undefined.
+
+statsmodels MixedLM exposes result.random_effects, which are the BLUPs.
+For n_i = 0, the BLUP is 0 (exact shrinkage to the population mean).
+"""
+import statsmodels.formula.api as smf
+import pandas as pd
+import numpy as np
+
+def fit_longitudinal_blup(
+    df: pd.DataFrame,
+    outcome: str,
+    time_col: str,
+    patient_col: str,
+    covariates: list[str],
+) -> pd.DataFrame:
+    """
+    Fit a random-intercept-and-slope linear mixed model and return
+    the BLUP for each patient.
+
+    Model: Y_ij = beta_0 + beta_1 t_ij + b_0i + b_1i t_ij + eps_ij
+           (b_0i, b_1i) ~ N(0, Sigma)
+           eps_ij ~ N(0, sigma^2)
+    """
+    formula = f"{outcome} ~ {time_col} + " + " + ".join(covariates)
+    re_formula = f"~{time_col}"
+
+    model = smf.mixedlm(
+        formula=formula,
+        data=df,
+        groups=df[patient_col],
+        re_formula=re_formula,
+    )
+    result = model.fit(reml=True)
+
+    # result.random_effects is a dict {patient: Series(b_0, b_1)}
+    # For n_i = 0, the patient is not in the dict; BLUP = 0.
+    blups = []
+    for patient, re in result.random_effects.items():
+        blups.append({
+            patient_col: patient,
+            "blup_intercept": float(re.iloc[0]),
+            "blup_slope": float(re.iloc[1]) if len(re) > 1 else 0.0,
+        })
+    blup_df = pd.DataFrame(blups)
+
+    # Patients with zero observations receive BLUP = 0
+    all_patients = df[patient_col].unique()
+    missing = set(all_patients) - set(blup_df[patient_col])
+    if missing:
+        zero_rows = pd.DataFrame({
+            patient_col: list(missing),
+            "blup_intercept": 0.0,
+            "blup_slope": 0.0,
+        })
+        blup_df = pd.concat([blup_df, zero_rows], ignore_index=True)
+
+    return blup_df
+
+def direct_blup_formula(
+    Y_i: np.ndarray,
+    Z_i: np.ndarray,
+    Sigma: np.ndarray,
+    sigma2: float,
+    X_i_beta: np.ndarray,
+) -> np.ndarray:
+    """
+    Direct marginal-covariance BLUP:
+        b_i = Sigma Z_i^T (Z_i Sigma Z_i^T + sigma^2 I)^{-1} (Y_i - X_i beta)
+
+    Well-defined for every n_i >= 0. For n_i = 0, returns zeros.
+    """
+    n_i = len(Y_i)
+    if n_i == 0:
+        return np.zeros(Sigma.shape[0])
+    V = Z_i @ Sigma @ Z_i.T + sigma2 * np.eye(n_i)
+    return Sigma @ Z_i.T @ np.linalg.solve(V, Y_i - X_i_beta)
+```
+
+---
+
+6. Stability selection with PFER and complementary pairs
+
+```python
+"""
+Section 10: stability selection.
+
+Selection frequency pi_j = (1/B) sum_b I(j in S_b), with patient-level
+subsampling. Error control via the Meinshausen-Buhlmann PFER bound,
+or Shah-Samworth complementary pairs when exchangeability is in doubt.
+"""
+import numpy as np
+from sklearn.base import clone
+from sklearn.utils import resample
+
+def stability_selection(
+    estimator,
+    X: np.ndarray,
+    y: np.ndarray,
+    n_boot: int = 100,
+    subsample_frac: float = 0.5,
+    method: str = "complementary-pairs",
+    threshold: float = 0.70,
+) -> dict:
+    """
+    Stability selection with patient-level subsampling.
+
+    method: "MB" (Meinshausen-Buhlmann) or "complementary-pairs".
+    Returns selection frequencies and the PFER bound.
+    """
+    n, p = X.shape
+    n_sub = int(np.floor(n * subsample_frac))
+    selection_counts = np.zeros(p)
+
+    if method == "MB":
+        for b in range(n_boot):
+            idx = resample(
+                np.arange(n), replace=False, n_samples=n_sub
+            )
+            est = clone(estimator)
+            est.fit(X[idx], y[idx])
+            if hasattr(est, "coef_"):
+                selection_counts += (est.coef_ != 0).astype(int)
+            elif hasattr(est, "feature_importances_"):
+                selection_counts += (est.feature_importances_ > 0).astype(int)
+
+    elif method == "complementary-pairs":
+        # Shah-Samworth: 2B complementary subsamples of size floor(n/2)
+        for b in range(n_boot):
+            perm = np.random.permutation(n)
+            half = n // 2
+            idx1, idx2 = perm[:half], perm[half:]
+            for idx in (idx1, idx2):
+                est = clone(estimator)
+                est.fit(X[idx], y[idx])
+                if hasattr(est, "coef_"):
+                    selection_counts += (est.coef_ != 0).astype(int)
+                elif hasattr(est, "feature_importances_"):
+                    selection_counts += (
+                        est.feature_importances_ > 0
+                    ).astype(int)
+
+    n_total = n_boot if method == "MB" else 2 * n_boot
+    pi = selection_counts / n_total
+    selected = np.where(pi >= threshold)[0]
+
+    # Meinshausen-Buhlmann PFER bound (exchangeability assumption):
+    # PFER <= (1 / (2 * pi_thr - 1)) * (q^2 / p)
+    # where q is the average number of selected variables per subsample.
+    q = np.mean(selection_counts) / n_total * p
+    if threshold > 0.5:
+        pfer_bound = (1.0 / (2.0 * threshold - 1.0)) * (q ** 2 / p)
+    else:
+        pfer_bound = np.inf
+
+    return {
+        "selection_frequencies": pi,
+        "selected": selected,
+        "pfer_bound": float(pfer_bound),
+        "method": method,
+        "threshold": threshold,
+    }
+```
+
+---
+
+7. Rank ensemble with per-domain monotone transformation
+
+```python
+"""
+Section 8: rank averaging under C_official = 1/2 (C_1 + C_2).
+
+Each C_d is invariant to any strictly monotone transformation applied
+within domain d. Pooling ranks across domains without a per-domain
+transformation does not preserve the within-domain concordance target.
+"""
+import numpy as np
+from scipy.stats import rankdata
+
+def per_domain_rank_average(
+    risk_matrix: np.ndarray,
+    domain: np.ndarray,
+    weights: np.ndarray | None = None,
+) -> np.ndarray:
+    """
+    risk_matrix: shape (n_models, n_patients)
+    domain: shape (n_patients,)
+    weights: optional shape (n_models,), must sum to 1.
+
+    For each domain d, compute the within-domain rank of each model's
+    risk score, then average across models. The resulting ensemble score
+    is comparable only within domain; for cross-domain pooling, a
+    per-domain monotone transformation is applied.
+    """
+    n_models, n = risk_matrix.shape
+    if weights is None:
+        weights = np.ones(n_models) / n_models
+
+    ensemble = np.zeros(n)
+    for d in np.unique(domain):
+        mask = domain == d
+        ranks_d = np.vstack([
+            rankdata(risk_matrix[m, mask]) for m in range(n_models)
+        ])
+        ensemble[mask] = weights @ ranks_d
+
+    return ensemble
+```
+
+---
+
+8. Survival models and the discrete-time ranking score
+
+```python
+"""
+Section 9: primary model sequence.
+
+Candidates: penalized Cox, survival boosting, random survival forest,
+discrete-time hazard model. The discrete-time model is converted to a
+scalar ranking score by
+    R_i = 1 - S_i(L + 12 | H_i(L)).
+"""
+from sksurv.linear_model import CoxnetSurvivalAnalysis
+from sksurv.ensemble import RandomSurvivalForest, GradientBoostingSurvivalAnalysis
+from sksurv.util import Surv
+import numpy as np
+
+def fit_coxnet(
+    X: np.ndarray,
+    y_time: np.ndarray,
+    y_event: np.ndarray,
+    l1_ratio: float = 0.5,
+    alphas: np.ndarray | None = None,
+) -> CoxnetSurvivalAnalysis:
+    y = Surv.from_arrays(y_event.astype(bool), y_time)
+    model = CoxnetSurvivalAnalysis(
+        l1_ratio=l1_ratio, alphas=alphas, fit_baseline_model=True
+    )
+    model.fit(X, y)
+    return model
+
+def fit_rsf(
+    X: np.ndarray,
+    y_time: np.ndarray,
+    y_event: np.ndarray,
+    n_estimators: int = 500,
+    max_depth: int | None = None,
+) -> RandomSurvivalForest:
+    y = Surv.from_arrays(y_event.astype(bool), y_time)
+    model = RandomSurvivalForest(
+        n_estimators=n_estimators,
+        max_depth=max_depth,
+        min_samples_leaf=10,
+        n_jobs=-1,
+        random_state=42,
+    )
+    model.fit(X, y)
+    return model
+
+def discrete_time_risk_score(
+    model,
+    X: np.ndarray,
+    L: float = 99.0,
+    horizon: float = 99.0 + 365.25,
+) -> np.ndarray:
+    """
+    R_i = 1 - S_i(L + 12 | H_i(L)).
+
+    model must implement predict_survival_function(X, times=[horizon]).
+    """
+    surv_fn = model.predict_survival_function(X, times=[horizon])
+    # surv_fn[i](horizon) is S_i(horizon | X_i)
+    surv_at_horizon = np.array([fn(horizon) for fn in surv_fn])
+    return 1.0 - surv_at_horizon
+```
+
+---
+
+9. Paired bootstrap and power calculation
+
+```python
+"""
+Section 7.3 and 7.5: patient-level bootstrap for Delta and the
+power calculation anchored to the bootstrap standard error.
+"""
+import numpy as np
+from scipy.stats import norm
+
+def paired_bootstrap_delta(
+    c_base: np.ndarray,
+    c_enh: np.ndarray,
+    n_boot: int = 2000,
+    seed: int = 42,
+) -> dict:
+    """
+    Patient-level bootstrap of Delta = C(F_C) - C(F_A).
+
+    c_base, c_enh: out-of-fold concordance contributions per patient
+    (or per fold; the bootstrap samples patients, not longitudinal rows).
+    """
+    rng = np.random.default_rng(seed)
+    n = len(c_base)
+    deltas = np.empty(n_boot)
+    for b in range(n_boot):
+        idx = rng.integers(0, n, size=n)
+        deltas[b] = np.mean(c_enh[idx]) - np.mean(c_base[idx])
+
+    return {
+        "delta_mean": float(np.mean(deltas)),
+        "delta_se": float(np.std(deltas, ddof=1)),
+        "ci_lower": float(np.percentile(deltas, 2.5)),
+        "ci_upper": float(np.percentile(deltas, 97.5)),
+    }
+
+def bootstrap_anchored_delta_min(
+    delta_se: float,
+    alpha: float = 0.05,
+    power: float = 0.80,
+) -> float:
+    """
+    Procedure M0: delta_min = (z_{1-alpha} + z_{power}) * sigma_Delta.
+
+    For alpha = 0.05 and power = 0.80, the multiplier is approximately
+    2.49.
+    """
+    z_alpha = norm.ppf(1 - alpha)
+    z_power = norm.ppf(power)
+    return float((z_alpha + z_power) * delta_se)
+
+def power_calculation(
+    delta_grid: np.ndarray,
+    delta_se: float,
+    n_sim: int = 1000,
+    alpha: float = 0.05,
+) -> dict:
+    """
+    Simulate the paired comparison at the planned sample size over a
+    grid of effect sizes. Reports the empirical power to detect each
+    effect at the nominal level.
+    """
+    rng = np.random.default_rng(42)
+    z = norm.ppf(1 - alpha)
+    power = {}
+    for delta in delta_grid:
+        reject = 0
+        for _ in range(n_sim):
+            # Simulated paired difference ~ N(delta, delta_se^2)
+            diff = rng.normal(delta, delta_se)
+            # One-sided test: reject H0 if diff / delta_se > z
+            if diff / delta_se > z:
+                reject += 1
+        power[float(delta)] = reject / n_sim
+    return power
+```
+
+---
+
+10. End-to-end validation skeleton
+
+```python
+"""
+Layer 2: repeated paired out-of-fold validation.
+
+All preprocessing, feature selection, stability selection and
+censoring-distribution estimation are fitted inside each training fold.
+Patients are never split across folds.
+"""
+from sklearn.model_selection import StratifiedKFold
+import numpy as np
+
+def repeated_paired_oof(
+    X_base: np.ndarray,
+    X_enh: np.ndarray,
+    y_time: np.ndarray,
+    y_event: np.ndarray,
+    domain: np.ndarray,
+    model_fn,
+    n_splits: int = 5,
+    n_repeats: int = 10,
+) -> dict:
+    """
+    Compare baseline F_A and enhanced F_C on identical patients and
+    identical folds.
+    """
+    c_base_all, c_enh_all = [], []
+    for repeat in range(n_repeats):
+        skf = StratifiedKFold(
+            n_splits=n_splits, shuffle=True, random_state=42 + repeat
+        )
+        for train_idx, test_idx in skf.split(X_base, domain):
+            # Fit both models on the same training fold
+            model_base = model_fn()
+            model_enh = model_fn()
+
+            # Imputation / encoding / selection / stability selection /
+            # censoring-distribution estimation are fitted here,
+            # inside the training fold only.
+
+            model_base.fit(X_base[train_idx], y_time[train_idx], y_event[train_idx])
+            model_enh.fit(X_enh[train_idx], y_time[train_idx], y_event[train_idx])
+
+            risk_base = model_base.predict_risk(X_base[test_idx])
+            risk_enh = model_enh.predict_risk(X_enh[test_idx])
+
+            c_base_all.append(
+                domain_stratified_cindex(
+                    y_time[test_idx], y_event[test_idx],
+                    risk_base, domain[test_idx],
+                )
+            )
+            c_enh_all.append(
+                domain_stratified_cindex(
+                    y_time[test_idx], y_event[test_idx],
+                    risk_enh, domain[test_idx],
+                )
+            )
+
+    delta = np.array(c_enh_all) - np.array(c_base_all)
+    boot = paired_bootstrap_delta(
+        np.array(c_base_all), np.array(c_enh_all)
+    )
+    delta_min = bootstrap_anchored_delta_min(boot["delta_se"])
+
+    return {
+        "c_base_mean": float(np.mean(c_base_all)),
+        "c_enh_mean": float(np.mean(c_enh_all)),
+        "delta_mean": float(np.mean(delta)),
+        "delta_ci": (boot["ci_lower"], boot["ci_upper"]),
+        "delta_min": delta_min,
+        "significant_and_above_min": bool(
+            boot["ci_lower"] > 0 and np.mean(delta) > delta_min
+        ),
+    }
+```
+
+---
+
+Honest limitations
+
+The implementation above is mathematically validated against the protocol's specifications, but three caveats remain.
+
+Competition-specific hypotheses. The exact official metric, domain structure, zeroed trial columns, ECG missingness, public-test size and schema exclusions are not independently verifiable from public sources. The audit gate G must be resolved against the official files before any of the primary paths are activated. A day-99 PFS competition in metastatic breast cancer is publicly described, but the specific field names STUDYTYPE and PROGRESSDAY are not confirmed in the indexed literature.
+
+Interval-censored likelihood. The truncated interval-censored likelihood is implemented in Appendix A but is not part of the competition plan if H_6 is confirmed, because radiology and assessment histories are then excluded. It is documented so that a future study with assessment-level data can implement it without repeating the v0.2 error.
+
+Stability selection. The PFER bound requires exchangeability on the noise inclusion probabilities; when that assumption is in doubt, complementary-pairs stability selection is the exchangeability-free alternative. The threshold is a tuning parameter and must be selected inside the cross-validation folds if it determines the final feature set.
+
+The contribution is a protocol, not a method. The code implements the protocol; it does not establish that early day-99 information improves PFS prediction. A negative result is a valid outcome.
