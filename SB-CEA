@@ -1,0 +1,1653 @@
+A Standardized Benchmark for Contact-Event Autolabeling in Unstructured Robot Video
+
+Specification draft — not a model paper
+
+---
+
+Evidence base and citation discipline
+
+The claims below are separated by evidential strength. Where a claim rests on a primary source, it is stated directly. Where it rests on secondary annotation, it is marked as such and not used as a load-bearing premise.
+
+Karcini et al. argue that the central bottleneck is “the absence of mechanisms that convert the world’s abundant unstructured behavioural data into grounded robot supervision,” and identify “data interfaces for autolabelling unstructured behaviour” as one of four missing components. This is the claim we rely on, and it is a positive claim about a missing component. We do not attribute to them the stronger statement that no standardized benchmark exists; that statement appears in secondary annotation and is not independently verified from the primary text. Our own gap claim is therefore stated constructively: the protocol below is, to our knowledge, the first to jointly specify a particular set of properties, listed in §1.4.
+
+WGO-Bench comprises 100 episodes and 743 hand-annotated subtask segments; its best segmentation-only Segment F1 is 0.306, its best end-to-end segment-and-label F1 is 0.168, and its fixed-window baseline is 0.070. CRID annotates more than 20K contact/release events and reports human frame-annotation ICC of 0.95 and human spatial agreement of IoU 0.57. YUBI-STAG-Bench contains 2,201 interaction intervals with per-gripper temporal intervals and contacted-object masks at 10 fps, reporting contact-detection temporal mIoU of 89.7 and frame accuracy of 94.5. IMPACT-HOI is a mixed-initiative annotation framework reporting a 46.67% event match rate under its studied protocol, and is not a standardized benchmark. Hand-object contact transition detection work uses tolerance-based event spotting with δ ∈ {0, 1, 2} frames, but operates on egocentric human video and does not jointly specify effector-aware matching, coupled grounding, calibration, or contamination strata.
+
+---
+
+Abstract
+
+Robot learning is increasingly framed as a policy-scaling problem, but a binding constraint is the absence of mechanisms that convert unstructured behavioural data into grounded robot supervision. We isolate a single sub-problem: contact-event autolabeling. Given an egocentric or third-person video of a manipulation episode, predict when functional contact begins and ends, which object is contacted, by which effector, and with what calibrated confidence. We specify a benchmark—not a model—with operational annotation rules; inter-annotator agreement measured with the same matching code used for models; optimal bipartite temporal matching under pre-registered tolerances; separate temporal-only and coupled metrics; proper scoring rules for calibration, reported conditional on recall; pooled count-based aggregation under episode-level cluster bootstrap with a pre-registered minimum detectable difference; simulation physics anchors with explicit threshold-sensitivity reporting; and contamination-controlled strata. The core task covers direct hand/gripper–object contact with sufficient visibility. Tool-mediated contact, incidental touch, sub-threshold contacts, and fully occluded events are excluded by definition and documented as extensions. The contribution is a specification another laboratory can implement without asking us questions.
+
+---
+
+1. Problem formulation
+
+1.1 Contact-event representation
+
+Let an episode be a video V=(I_1,\dots,I_T) with frame rate f_s. A contact event is
+
+e_i = \bigl(t_i^{\mathrm{on}},\, t_i^{\mathrm{off}},\, o_i,\, h_i,\, m_i\bigr),
+
+where t_i^{\mathrm{on}} < t_i^{\mathrm{off}} are frame indices, o_i is the contacted object, h_i is the acting effector, and m_i is the contacted-object mask. The contact interval is half-open:
+
+I_i = [\,t_i^{\mathrm{on}},\, t_i^{\mathrm{off}}\,),
+\qquad
+D_i = \frac{t_i^{\mathrm{off}} - t_i^{\mathrm{on}}}{f_s}.
+
+A prediction is
+
+\hat e_j = \bigl(\hat t_j^{\mathrm{on}},\, \hat t_j^{\mathrm{off}},\, \hat o_j,\, \hat h_j,\, \hat m_j,\, \hat c_j\bigr),
+\qquad
+\hat c_j \in [0,1].
+
+Notation is fixed throughout: G = \{e_1,\dots,e_{n_G}\} is the ground-truth event set, P = \{\hat e_1,\dots,\hat e_{n_P}\} is the prediction set, and K is the number of predictions used in a calibration sum. The symbols n_G and n_P are never interchanged, and no bare N is used for either.
+
+1.2 Effector identity
+
+An effector is a pair
+
+h = (\mathrm{actor\_id},\, \mathrm{effector\_id}),
+
+where \mathrm{effector\_id} is local to the actor and takes values in a per-actor alphabet (for example left/right hand, or gripper 1/gripper 2). A bare \{left, right\} label is insufficient: it is undefined for third-person video containing more than one person, and for robots with more than two end-effectors.
+
+The core benchmark admits episodes with a single actor and at most two effectors per actor. Multi-actor third-person episodes are supported by the schema but are reported as a separate extension stratum and are not part of the core powered design. Two events in the same episode may overlap in time if and only if their effectors differ:
+
+I_i \cap I_j \neq \varnothing \;\Longrightarrow\; h_i \neq h_j.
+
+Same-effector events that overlap, or that are separated by less than \tau_{\min}, are merged into a single event.
+
+1.3 Operational definition of functional contact
+
+The primary onset t^{\mathrm{on}} is the first frame at which the effector and the contacted object enter sustained mechanical coupling, where sustained means the coupling persists for at least
+
+\tau_{\min} = \max(100\ \mathrm{ms},\; 3\ \mathrm{frames}).
+
+This is an initiation rule, deliberately physical rather than causal.
+
+An optional attribute, the manipulation onset t^{\mathrm{man}}, is the first frame at which the object’s state begins to change under the actor’s influence. It is reported as a separate label and does not enter the primary metric. This separates the gripper-closes-at-frame-100 versus object-lifts-at-frame-115 ambiguity into two well-defined quantities rather than one ambiguous one.
+
+The offset t^{\mathrm{off}} is the first frame at which coupling is no longer present and remains absent for at least \tau_{\min}. The contact interval is therefore [t^{\mathrm{on}},\, t^{\mathrm{off}}).
+
+Sub-threshold contacts. A coupling shorter than \tau_{\min} does not qualify as an event under this definition. Such contacts are excluded by definition, not undefined. Because exclusion by definition can hide real phenomena, the benchmark reports the prevalence of sub-threshold couplings in the annotated strata as a separate rate (sub-threshold couplings per minute), measured by the annotators at a coarser 50 ms granularity. This makes the exclusion visible rather than silent. Minimum-duration thresholds are standard in contact-transition detection precisely to suppress spurious short transients, so the exclusion is conventional; reporting its prevalence is the honest addition.
+
+Simulation oracle. In simulation, contact is a physics event: t^{\mathrm{on}} is the first frame with normal contact force above a per-task threshold F_{\min} for at least \tau_{\min}, and t^{\mathrm{off}} is the first frame after which force stays below F_{\min} for \tau_{\min}. F_{\min} is stored in episode metadata and chosen as the smallest force producing a visible functional state change. Human timestamps are not simulation ground truth; human-versus-physics timing error is reported separately as a perceptual-lag anchor. Because F_{\min} is an operational filter rather than a physical primitive, §3.4 requires a sensitivity report.
+
+1.4 Scope, exclusions, and object granularity
+
+Included in the core benchmark: direct hand/gripper–object contact; bimanual and multi-contact episodes with a single actor; repeated grasps separated by at least \tau_{\min}; sliding contact treated as one continuous event while coupling persists; deformable objects.
+
+Excluded from the core benchmark: tool-mediated contact; incidental touch without sustained coupling; couplings shorter than \tau_{\min}; and episodes in which onset or offset is fully occluded and not inferable from approach/retract plus object motion. Tool-mediated contact and multi-actor third-person contact are documented extensions, not core event types. These exclusions are stated in the abstract and in the benchmark card so that downstream users do not overgeneralize results to all manipulation contact.
+
+Object granularity. The contacted object is the smallest manipulable entity whose state changes under the action. If a functionally separable part is contacted—a handle, button, drawer, or knob—the mask is the part. If the part is not visually separable, the mask is the whole object. For pouring, the contacted object is the pitcher; the receiving cup is a separate relation outside this benchmark.
+
+Mask evaluation frame. Mask IoU is computed at the first frame in
+
+\bigl[\,t^{\mathrm{on}},\; \min(t^{\mathrm{on}} + 100\ \mathrm{ms},\; t^{\mathrm{off}})\,\bigr]
+
+where the contacted object is at least 50% visible. If no frame qualifies, the median mask over visible frames in the interval is used. If the object is never visible, the event is excluded from the coupled metric and reported separately. This prevents onset-frame hand occlusion from dominating spatial scores.
+
+Frame-rate quantization and rounding. Episodes must satisfy f_s \ge 15 fps. Tolerances are specified in milliseconds and converted to frames by an explicit half-up rule:
+
+\Delta_{\mathrm{frames}} = \left\lfloor \frac{\Delta\, f_s}{1000} + \tfrac{1}{2} \right\rfloor .
+
+A half-up rule is specified because language-default rounding is banker’s rounding (round half to even): at f_s = 30 fps, \Delta = 250 ms gives 7.5 frames, which banker’s rounding sends to 8 frames (267 ms) while half-up also gives 8 but floor gives 7 (233 ms). The choice is not cosmetic; it shifts the effective tolerance. Every episode report therefore includes the effective tolerance in milliseconds,
+
+\Delta_{\mathrm{eff}} = \frac{\Delta_{\mathrm{frames}}}{f_s}\times 1000,
+
+alongside the nominal tolerance. The quantization floor is reported. At 15 fps one frame is 66.7 ms, so a 100 ms tolerance is only 1.5 frames and is diagnostic only. The primary tolerance is 250 ms.
+
+---
+
+2. Annotation, human noise floor, and simulation anchor
+
+2.1 Double annotation and adjudication
+
+Thirty episodes are independently annotated by two annotators, with a third annotator adjudicating disagreements. The benchmark reports human agreement before any model is evaluated.
+
+We report:
+
+· median, interquartile range, and 90th percentile of absolute onset and offset differences in milliseconds—not the 95th percentile, which is unstable with roughly 35–45 events;
+· human A-versus-human B F_1(\Delta) at \Delta \in \{100, 250, 500\} ms, computed with the same matching code and the same pooled aggregation used for models;
+· Cohen’s \kappa for contact presence per 100 ms bin and for object category, but not for masks;
+· annotator-versus-annotator mask IoU, which serves two purposes: it is the spatial noise floor and it sets the coupled-metric gate (§2.3).
+
+2.2 Pre-registered tolerance, decision rule, and human upper bound
+
+The benchmark pre-registers \Delta_{\mathrm{primary}} = 250 ms. The decision rule is not applied to the point estimate of human agreement. It is applied to the lower bound of the 95% episode-cluster bootstrap confidence interval of human F_1(\Delta). Writing L_{250} for that lower bound:
+
+L_{250} < 0.90 \;\Longrightarrow\; \Delta_{\mathrm{primary}} = 500\ \mathrm{ms},
+
+decided before any model is run. Thresholding the lower bound rather than the point estimate is the conservative choice; with roughly 35–45 events the interval is wide, and the point-estimate rule would leave the tolerance unstable under resampling.
+
+The 30 double-annotated episodes are stratified across scene types (tabletop, cluttered, deformable-object, bimanual, differing lighting and camera viewpoint) so that the noise floor is not dominated by a single visual regime. If any stratum contributes fewer than 5 episodes, the noise floor is reported stratified as well as pooled, and the pooled value is not used alone for the decision rule.
+
+If L_{500} < 0.90 as well, the benchmark reports the task as human-noisy at both candidate tolerances and does not rank models on raw F1. In that case it reports a human-parity normalized score and a recall–precision curve at multiple tolerances, and states that the localization component is not resolvable at the available annotation precision.
+
+Because a model can in principle exceed human agreement, the benchmark reports a human upper bound F_1^{\mathrm{human}}(\Delta) and, as a secondary descriptive statistic, a human-parity ratio
+
+\rho_{\mathrm{human}} = \frac{F_1^{\mathrm{model}}(\Delta)}{F_1^{\mathrm{human}}(\Delta)} .
+
+This is not a primary metric. It makes the noise floor interpretable and prevents overclaiming when model scores approach the human ceiling.
+
+2.3 Mask gate derived from human mask agreement
+
+The coupled metric requires a spatial gate \tau_{\mathrm{mask}}. A round number such as 0.5 is not acceptable when human annotator-versus-annotator mask IoU on the double-annotated set is on the order of 0.57: a 0.5 gate then sits barely below the human spatial noise floor, and the coupled metric would penalize models for disagreement that humans themselves exhibit.
+
+Let \mathcal{M}_{\mathrm{human}} be the empirical distribution of annotator-versus-annotator mask IoU over matched event pairs in the double-annotated episodes. The gate is set by
+
+\tau_{\mathrm{mask}} = \mathrm{clip}\!\left(Q_{0.25}(\mathcal{M}_{\mathrm{human}}),\; 0.30,\; 0.70\right),
+
+where Q_{0.25} is the 25th percentile. The lower quartile is used rather than the median so that the gate is not tighter than the bulk of human agreement, and the clip prevents degenerate values from a small sample.
+
+The benchmark then reports coupled F_1 at \tau_{\mathrm{mask}} and, as a sensitivity report, at \tau \in \{0.30, 0.50\}. If the model ranking changes between gates, the coupled metric is declared gate-sensitive and no single gate is treated as definitive. This mirrors the tolerance logic: no spatial criterion is applied more finely than the measured human spatial noise floor.
+
+2.4 Simulation anchor and force-threshold sensitivity
+
+On 30 simulation episodes, the benchmark reports human-versus-physics onset and offset error separately. This gives an objective anchor for human perceptual lag and does not replace physics ground truth.
+
+Because F_{\min} is task-dependent—it varies with object mass, gripper geometry, friction, and contact area—the oracle is not treated as unambiguous truth. On a subset of simulation episodes, the benchmark reports the shift in oracle onset and offset when F_{\min} is varied by \pm 50\%. Formally, for the onset label,
+
+\Delta F_{\min} = \pm 0.5\, F_{\min}
+\;\Longrightarrow\;
+\delta t^{\mathrm{on}} = \bigl| t^{\mathrm{on}}(F_{\min}) - t^{\mathrm{on}}(F_{\min}\pm \Delta F_{\min}) \bigr| ,
+
+with the analogous quantity for offset. If the median label shift exceeds one frame, the simulation stratum is reported as a soft oracle and its results are not pooled with the real-public stratum for any primary claim.
+
+---
+
+3. Matching, aggregation, and temporal metrics
+
+3.1 Admissibility and optimal bipartite assignment
+
+For a ground-truth event e_i and a prediction \hat e_j, define onset and offset errors
+
+\delta_j^{\mathrm{on}} = \bigl|\hat t_j^{\mathrm{on}} - t_i^{\mathrm{on}}\bigr|,
+\qquad
+\delta_j^{\mathrm{off}} = \bigl|\hat t_j^{\mathrm{off}} - t_i^{\mathrm{off}}\bigr|.
+
+Two admissibility predicates are defined. Temporal admissibility is
+
+A^{\mathrm{temp}}_{ji}
+=
+\mathbb{1}\!\left[
+\delta_j^{\mathrm{on}} \le \Delta_{\mathrm{frames}}
+\;\wedge\;
+\delta_j^{\mathrm{off}} \le \Delta_{\mathrm{frames}}
+\;\wedge\;
+\hat h_j = h_i
+\right].
+
+Coupled admissibility adds the spatial gate:
+
+A^{\mathrm{coup}}_{ji}
+=
+A^{\mathrm{temp}}_{ji}
+\;\wedge\;
+\mathbb{1}\!\left[
+\operatorname{maskIoU}(\hat m_j, m_i) \ge \tau_{\mathrm{mask}}
+\right],
+
+where mask IoU is evaluated at the frame selected in §1.4.
+
+For either predicate, the cost matrix is
+
+C^{(\cdot)}_{ji} =
+\begin{cases}
+\dfrac{\delta_j^{\mathrm{on}} + \delta_j^{\mathrm{off}}}{2\,\Delta_{\mathrm{frames}}},
+& \text{if } A^{(\cdot)}_{ji} = 1, \\[8pt]
++\infty, & \text{otherwise.}
+\end{cases}
+
+Matching is optimal bipartite assignment on the graph induced by the predicate: the Hungarian algorithm maximizes cardinality and, among maximum-cardinality assignments, minimizes total cost. Ties are broken deterministically by ascending ground-truth index and then ascending prediction index. Each prediction and each ground-truth event is matched at most once.
+
+Temporal and coupled matchings are computed on their own admissible graphs. The coupled matching M_{\mathrm{coupled}} is obtained by running assignment on the graph induced by A^{\mathrm{coup}}, not by filtering a temporal matching after the fact. Filtering a temporal assignment would admit the possibility that a temporally admissible but mask-failing pair occupies a slot that a pair satisfying both predicates would have taken; running assignment on the coupled graph makes that structurally impossible. The two matchings are therefore independent objects, and no implication from one to the other is assumed.
+
+True positives are TP_{\mathrm{temp}} = |M_{\mathrm{temp}}| and TP_{\mathrm{coupled}} = |M_{\mathrm{coupled}}|.
+
+3.2 Pooled count-based aggregation
+
+Metrics are computed from pooled counts across episodes within a stratum, not averaged per episode. For a set of episodes \mathcal{E} in a stratum,
+
+TP^{(\cdot)}(\mathcal{E}) = \sum_{E \in \mathcal{E}} TP^{(\cdot)}(E),
+\qquad
+n_P(\mathcal{E}) = \sum_{E \in \mathcal{E}} n_P(E),
+\qquad
+n_G(\mathcal{E}) = \sum_{E \in \mathcal{E}} n_G(E),
+
+and
+
+P^{(\cdot)} = \frac{TP^{(\cdot)}(\mathcal{E})}{n_P(\mathcal{E})},
+\qquad
+R^{(\cdot)} = \frac{TP^{(\cdot)}(\mathcal{E})}{n_G(\mathcal{E})},
+\qquad
+F_1^{(\cdot)} = \frac{2\,P^{(\cdot)} R^{(\cdot)}}{P^{(\cdot)} + R^{(\cdot)}} .
+
+Pooling is used because per-episode averaging lets episode length and event count dominate the score, and because pooling is the aggregation that is coherent with episode-level cluster bootstrap: resampling an episode retains all of its counts.
+
+Episodes with n_G(E)=0 are retained in the counts. They contribute n_P(E) to the precision denominator, n_P(E) to false positives, and zero to TP and n_G. Dropping them would silently remove their false positives from pooled precision and inflate scores. If the entire stratum has n_G(\mathcal{E}) = 0, recall and F_1 are undefined; the evaluator returns NaN and reports false positives per minute instead.
+
+3.3 Primary and secondary metrics
+
+Primary: F_1^{\mathrm{coupled}}(\Delta_{\mathrm{primary}}), which requires temporal accuracy, effector identity, and object grounding. Reported alongside it: F_1^{\mathrm{temp}}(\Delta_{\mathrm{primary}}), to separate temporal detection from grounding.
+
+Also reported: F_1(\Delta) at \Delta \in \{100, 250, 500\} ms with \Delta_{\mathrm{eff}} for each episode; average precision over coupled correctness; and area under the risk–coverage curve. Tolerance is never tuned per model. Cross-tolerance comparison of F1 alone is invalid, because increasing tolerance inflates F1 without improving localization precision.
+
+Confidence handling for ranking metrics. Average precision requires ranking by confidence, so matching must be recomputed on thresholded prediction sets. For each confidence threshold t, let
+
+P_t = \{\hat e_j \in P : \hat c_j \ge t\},
+
+and compute the matching M^{(\cdot)}_t on P_t using the same Hungarian rule and the same admissibility predicate. Precision and recall at threshold t are
+
+P^{(\cdot)}(t) = \frac{TP^{(\cdot)}(P_t)}{|P_t|},
+\qquad
+R^{(\cdot)}(t) = \frac{TP^{(\cdot)}(P_t)}{n_G}.
+
+Average precision is the area under the resulting precision–recall curve, computed by the standard interpolated-sum estimator. The risk–coverage curve is obtained by sweeping coverage from 0 to 1 over the confidence ranking and plotting the error rate of retained predictions; AURC is its area.
+
+This is stated explicitly because it resolves a structural conflict: the primary F1 matching is confidence-blind, whereas AP and AURC are confidence-thresholded. The two are different estimators of different quantities and are never conflated.
+
+Mean Temporal Error. With per-event errors
+
+\mathrm{OE}_i = \frac{|\hat t_i^{\mathrm{on}} - t_i^{\mathrm{on}}|}{f_s}\times 1000,
+\qquad
+\mathrm{OF}_i = \frac{|\hat t_i^{\mathrm{off}} - t_i^{\mathrm{off}}|}{f_s}\times 1000,
+
+Mean Temporal Error is restricted to matched true positives under the matching variant being reported:
+
+\mathrm{MTE}^{(\cdot)} = \frac{1}{|M^{(\cdot)}|} \sum_{(j,i) \in M^{(\cdot)}} \frac{\mathrm{OE}_{ji} + \mathrm{OF}_{ji}}{2}.
+
+A missed event has no matched prediction and is therefore excluded, which means MTE can be lowered by emitting only a few obvious grasps. MTE is never reported alone; it is always paired with F_1 and recall at the same matching variant.
+
+Temporal IoU. Secondary:
+
+\operatorname{IoU}(I, \hat I) = \frac{|I \cap \hat I|}{|I \cup \hat I|}.
+
+For a contact of duration D = 400 ms, a 250 ms late onset with zero offset error gives
+
+\operatorname{IoU} = \frac{400 - 250}{400} = 0.375,
+
+and a 250 ms early onset gives
+
+\operatorname{IoU} = \frac{400}{400 + 250} = 0.615 .
+
+For a 2-second contact the same 250 ms late onset gives 1750/2000 = 0.875 and early onset gives 2000/2250 = 0.889. Temporal IoU is therefore fragile for sub-second taps, button presses, and rapid grasps—not because episodes are long, since episode length does not enter event-level temporal IoU. The primary reason for tolerance-based F1 is downstream semantics: a 250 ms lag can break reactive control even when IoU is high.
+
+3.4 Matching stability under cost-weight perturbation
+
+Equal weighting of onset and offset in C_{ji} is a modeling choice, not a neutral fact. For the fixed baselines, the benchmark reports how many matched pairs change under
+
+C^{(\alpha)}_{ji} = \frac{\alpha\,\delta_j^{\mathrm{on}} + (1-\alpha)\,\delta_j^{\mathrm{off}}}{2\,\Delta_{\mathrm{frames}}},
+\qquad \alpha \in \{0.4, 0.6\},
+
+restricted to admissible pairs. If rankings are stable under this perturbation, the equal weighting is not load-bearing. If rankings change, both matchings are reported and no single weighting is treated as definitive.
+
+---
+
+4. Calibration
+
+Calibration is precision-conditional and is not permitted to hide false negatives. For each prediction j,
+
+y_j =
+\begin{cases}
+1, & \text{if } \hat e_j \text{ is a coupled true positive under } \Delta_{\mathrm{primary}}, \\
+0, & \text{otherwise.}
+\end{cases}
+
+False negatives have no prediction and therefore do not appear in this label. The quantity is named explicitly as precision-conditional detection calibration, and it is always accompanied by recall-sensitive metrics.
+
+Which matching generates y_j. The labels y_j are generated by the Hungarian coupled matching M_{\mathrm{coupled}} on the full prediction set at \Delta_{\mathrm{primary}}—the same matching that produces the primary F_1. This matching is confidence-blind by construction. That is deliberate: calibration asks whether the reported confidence is faithful to detection correctness, not whether it ranks predictions well; ranking is measured separately by AP and AURC, whose matching is confidence-thresholded (§3.3). To make the consequence visible, the benchmark also reports, as a secondary diagnostic, calibration computed under confidence-priority labels y_j^{\mathrm{prio}}, where predictions are processed in descending confidence order and each is assigned to its best available admissible ground-truth event. If calibration conclusions differ between y_j and y_j^{\mathrm{prio}}, both are reported and neither is treated as definitive.
+
+4.1 ECE, Brier score, Brier Skill Score, and Murphy decomposition
+
+With B = 10 equal-mass bins,
+
+\mathrm{ECE} = \sum_{b=1}^{B} \frac{|S_b|}{K} \left| \operatorname{acc}(S_b) - \operatorname{conf}(S_b) \right|.
+
+Equal-mass binning has lower bias than equal-width binning in calibration-error estimation; equal-mass bins are therefore used, with bootstrap 95% confidence intervals. The Brier score and Brier Skill Score are
+
+\mathrm{BS} = \frac{1}{K}\sum_{j=1}^{K} (\hat c_j - y_j)^2,
+\qquad
+\mathrm{BSS} = 1 - \frac{\mathrm{BS}}{\mathrm{BS}_{\mathrm{ref}}},
+\qquad
+\mathrm{BS}_{\mathrm{ref}} = \bar y (1 - \bar y),
+
+where the reference is the constant base-rate predictor. A constant predictor has \mathrm{BSS} = 0 and can have near-zero reliability error, so reporting ECE or reliability alone would let it appear to win calibration; BSS forces skill above base rate. The Murphy decomposition with B = 10 bins is reported as well:
+
+\mathrm{BS} = \mathrm{REL} - \mathrm{RES} + \mathrm{UNC},
+
+\mathrm{REL} = \sum_{b=1}^{B} \frac{n_b}{K}\bigl(\operatorname{conf}_b - \operatorname{acc}_b\bigr)^2,
+\qquad
+\mathrm{RES} = \sum_{b=1}^{B} \frac{n_b}{K}\bigl(\operatorname{acc}_b - \bar y\bigr)^2,
+\qquad
+\mathrm{UNC} = \bar y (1 - \bar y).
+
+With continuous unique confidences and no binning, reliability degenerates into the Brier score; fixing B = 10 avoids that ambiguity. Reliability is never reported without resolution or BSS.
+
+4.2 Calibration reporting rule
+
+Calibration metrics are reported as diagnostics conditional on a minimum recall threshold. For a model whose coupled recall at \Delta_{\mathrm{primary}} satisfies R^{\mathrm{coupled}} < R_{\min} = 0.50, calibration is reported as “not interpretable at this operating point” and the model is excluded from calibration comparisons. This prevents selective reporting of calibration on easy high-confidence subsets. The primary leaderboard metric is never a calibration metric alone; calibration is reported after F_1 and AP.
+
+4.3 Confidence extraction from baselines
+
+For models that emit a confidence, it is used directly. For video-language models that emit only text, a verbalized [0,1] score is prompted with a rubric and explicitly labelled as post-hoc self-report rather than a calibrated likelihood. If a baseline cannot emit confidence, \hat c_j = 1 is assigned to all its predictions and the model is reported as uncalibrated; no imputation is performed. Sampling rates of video-language models—typically 1–2 fps—are reported as a structural quantization floor: such a model cannot resolve contact timing better than its sampling interval.
+
+---
+
+5. Benchmark design, statistical power, and contamination
+
+5.1 Two core strata and one directional held-out set
+
+The core benchmark uses two strata: a real-public stratum of 120 episodes from egocentric human video and robot-camera video such as DROID, and a simulation stratum of 60 episodes with physics-oracle contact labels. With at least 30% multi-contact episodes and mean event count \bar n_G \approx 1.5, the core benchmark contains roughly 270 events: about 180 real-public and 90 simulation.
+
+The 20-episode newly recorded set is a directional contamination sanity check, not a powered split. With roughly 30 events, a single event moves F_1 by about 3.3 percentage points and bootstrap intervals will span roughly 15–25 points. It is reported separately with intervals and is not used to rank models.
+
+5.2 Pre-registered minimum detectable difference
+
+Before any model is run, the benchmark computes the expected width of the episode-cluster bootstrap interval for the primary metric under the planned event counts. Let W be the half-width of that interval for the difference between the two strongest fixed baselines. If W is large relative to the score gap the baselines actually exhibit, the benchmark is pre-registered as a screening instrument rather than a ranking instrument: results are reported as effect sizes with intervals, and binary “which model wins” claims are not supported by the design. Either the event count is increased to support ranking, or the screening designation is recorded in advance. This decision is not revisited after models are run.
+
+If annotation budget is fixed, a sequential design is permitted: annotation stops when the human noise floor is estimated to sufficient precision rather than at a fixed episode count. The stopping rule must be pre-registered before annotation begins.
+
+5.3 Episode-level cluster bootstrap
+
+Events within an episode are correlated by scene, actor, lighting, object, and camera, so resampling events independently underestimates uncertainty. The benchmark uses stratified cluster bootstrap at the episode level: within each stratum, resample episodes with replacement, retain all counts of a selected episode, recompute the pooled metrics, and repeat 1,000 times. Report 95% percentile intervals. The held-out set is reported with intervals and is not used for model selection.
+
+Because metrics are pooled (§3.2), the bootstrap resamples are pooled recomputations, not averages of per-episode scores. Resampling an episode with n_G = 0 retains its false positives in the resampled precision denominator, so the interval reflects the false-positive variability of empty episodes rather than excluding it.
+
+5.4 Contamination and licensing
+
+Public robot datasets such as DROID are likely present in the pretraining corpora of video-language baselines. The public stratum is not claimed to be contamination-free. Public-stratum and held-out-stratum results are reported separately. The held-out set is newly recorded, small, and contamination-free; it is a sanity check, not a leaderboard.
+
+For public datasets, the benchmark releases timestamp overlays, video identifiers, and hashes rather than redistributing frames. For the newly recorded set, frames and masks are released under consent. The annotation schema and evaluator are released with the benchmark.
+
+---
+
+6. Baselines, reproducibility, and evaluator verification
+
+Three baselines are fixed before any model is run. For every baseline, the benchmark releases either code or a complete architecture and hyperparameter specification sufficient for independent reimplementation. A baseline described only as “in the spirit of” a published method is demoted to an illustrative comparison and is not used to calibrate the benchmark.
+
+1. Fixed-window segmenter. Predict contact every k seconds; k tuned only on a public validation split, never on test.
+2. Off-the-shelf video-language model. Prompted for onset, offset, object, effector, and verbalized confidence.
+3. Contact-aware segmentation baseline in the family of YUBI-STAG’s contact-object segmentation module, adapted to the benchmark’s camera setup. Because YUBI-STAG evaluates temporal mIoU and frame accuracy rather than tolerance-based onset/offset F1 with calibration, this baseline is complementary rather than a reimplementation; it is therefore released with code or a full specification, and otherwise reported only as an illustrative comparison.
+
+All metrics are pre-registered. The evaluator is released with the schema. No per-model tolerance tuning, no per-model binning, and no per-model confidence extraction tricks are permitted.
+
+Evaluator test suite. The evaluator ships with a unit test suite covering at least: empty predictions; empty ground truth; perfect predictions; all-forbidden edges; ties in the cost matrix; deterministic tie-breaking; mask fallback to the median visible frame; an episode with n_G = 0 retained in pooled precision; rounding of half-integer frame tolerances under the half-up rule; and agreement between the pseudocode in Appendix B and the reference implementation on a synthetic fixture. The benchmark is not frozen until the test suite passes and is publicly visible.
+
+---
+
+7. Limitations and non-claims
+
+This benchmark does not claim to cover all contact events in manipulation. Tool-mediated contact, incidental touch, couplings shorter than \tau_{\min}, and fully occluded events are excluded from the core task. The real-public stratum is not contamination-free. The simulation oracle is threshold-dependent and is reported with sensitivity, and the simulation stratum is designated soft when label shift exceeds one frame under \pm 50\% threshold perturbation. The core event count is modest, and the benchmark is pre-registered as a screening instrument unless the minimum detectable difference analysis supports ranking. Calibration is precision-conditional, is reported only above a recall threshold, and is reported in two label variants when they disagree. The mask gate is derived from human mask agreement and is reported with a sensitivity sweep. These limitations are stated so that downstream users can judge whether the benchmark’s scope matches their claims.
+
+Appendices
+
+---
+
+Appendix A. Annotation schema
+
+A.1 Scope and design principles
+
+The schema is designed so that a second laboratory can produce a conformant annotation file from the specification alone, without consulting the benchmark authors. Four principles govern its design.
+
+1. Effector identity is actor-local. A bare left/right label is insufficient: it is undefined for third-person video containing more than one person and for robots with more than two end-effectors. Effector identity is therefore stored as a pair (\mathrm{actor\_id}, \mathrm{effector\_id}), where effector_id is drawn from a per-actor alphabet.
+2. Every exclusion is measurable. Where the task excludes a phenomenon by definition—for example couplings shorter than \tau_{\min}—the schema records a rate for that phenomenon so that the exclusion is visible in the released data rather than silent.
+3. Threshold-dependent labels carry their threshold and its sensitivity. Simulation force thresholds are stored in the episode metadata together with the \pm 50\% sensitivity report required by §2.4.
+4. Masks are referenced, not embedded. Masks are released as external files, and the JSON stores only a reference and the frame at which the reference is valid.
+
+A.2 Top-level structure
+
+A conformant annotation file contains one JSON object per episode. The object has the following structure.
+
+```json
+{
+  "schema_version": "4.0",
+  "episode_id": "string",
+  "stratum": "real_public | simulation | heldout | extension",
+  "source": "droid | egocentric | sim | new_recording | other",
+  "fps": 30.0,
+  "frame_count": 900,
+  "resolution": [1280, 720],
+  "actors": [
+    { "actor_id": "a0", "effector_ids": ["left", "right"] }
+  ],
+  "sim_force_threshold_n": 0.5,
+  "sim_force_threshold_sensitivity": {
+    "plus_50pct_n": 0.75,
+    "minus_50pct_n": 0.25
+  },
+  "sim_oracle_designation": "hard | soft",
+  "events": [
+    {
+      "event_id": "e0",
+      "t_on": 100,
+      "t_off": 145,
+      "effector": { "actor_id": "a0", "effector_id": "left" },
+      "object": "mug",
+      "object_part": null,
+      "object_category": "container",
+      "mask_ref": "masks/ep01_a0_left_100_145.png",
+      "mask_eval_frame": 103,
+      "t_manip": 115,
+      "event_type": "grasp",
+      "visibility": "visible",
+      "annotator_id": "ann_0"
+    }
+  ],
+  "sub_threshold_couplings_per_min": 0.0,
+  "double_annotated": true,
+  "coarse_annotation_ref": "coarse/ep01.json",
+  "license": "CC-BY-NC-SA-4.0",
+  "video_ref": "sha256:...",
+  "notes": "string"
+}
+```
+
+A.3 Field-by-field specification
+
+Episode-level fields.
+
+Field Type Constraint Meaning
+schema_version string must equal "4.0" Identifies the schema revision.
+episode_id string globally unique Primary key.
+stratum enum real_public, simulation, heldout, extension The four release strata of §5.1. extension is for tool-mediated contact and multi-actor third-person contact, which are outside the core powered design.
+source enum one of the listed values Provenance of the video.
+fps float \ge 15 Frame rate. Episodes below 15 fps are not admitted (§1.4).
+frame_count integer > 0 Number of frames T.
+resolution array of 2 integers positive Frame width and height in pixels.
+actors array of objects length \ge 1 Per-actor effector alphabets.
+sim_force_threshold_n float or null \ge 0 F_{\min} in newtons for the episode’s contact-force oracle. Null for non-simulation episodes.
+sim_force_threshold_sensitivity object or null present iff stratum == "simulation" Stores F_{\min} \pm 0.5 F_{\min} used for the sensitivity report of §2.4.
+sim_oracle_designation enum or null hard or soft Records whether label shift under the \pm 50\% perturbation was below one frame (hard) or above (soft). Soft-oracle episodes are not pooled with real-public episodes for primary claims.
+events array of objects may be empty Contact events under the definition of §1.3.
+sub_threshold_couplings_per_min float \ge 0 Rate of couplings shorter than \tau_{\min}, measured at 50 ms granularity (§1.3). Makes the exclusion measurable.
+double_annotated boolean — True if the episode is in the double-annotated set of §2.1.
+coarse_annotation_ref string or null — Path to the coarse-granularity annotation used to compute sub_threshold_couplings_per_min.
+license string non-empty Released license identifier.
+video_ref string non-empty Hash or identifier; frames are not redistributed for public datasets (§5.4).
+notes string may be empty Free-text notes for annotators and adjudicators.
+
+Event-level fields.
+
+Field Type Constraint Meaning
+event_id string unique within the episode Primary key for the event.
+t_on integer 0 \le t_{\mathrm{on}} < t_{\mathrm{off}} Frame index of primary onset (§1.3).
+t_off integer t_{\mathrm{off}} > t_{\mathrm{on}} Frame index of offset. The interval is half-open, [t_{\mathrm{on}}, t_{\mathrm{off}}).
+effector object — Effector identity; see §A.4.
+object string non-empty Smallest manipulable entity whose state changes under the action (§1.4).
+object_part string or null — Functionally separable part if the part, not the whole object, is contacted.
+object_category string non-empty Coarse category, used for the \kappa computation of §2.1.
+mask_ref string or null — Path to an externally released mask. Null if the object is never visible; such events are excluded from the coupled metric and reported separately.
+mask_eval_frame integer or null in [t_{\mathrm{on}}, \min(t_{\mathrm{on}} + 100\ \mathrm{ms}, t_{\mathrm{off}})] The frame at which mask_ref is valid. See §A.5.
+t_manip integer or null — Optional manipulation onset (§1.3). Not used in the primary metric.
+event_type enum — One of grasp, push, pull, slide, press, other.
+visibility enum visible, partial, inferred Fully occluded events are excluded from the core task (§1.4).
+annotator_id string — Identifier of the annotator who produced the record.
+
+A.4 Effector representation
+
+The effector is stored as
+
+```json
+{ "actor_id": "a0", "effector_id": "left" }
+```
+
+actor_id must appear in the episode’s actors list, and effector_id must appear in that actor’s effector_ids. The evaluator enforces equality of the whole pair: two effectors match if and only if both actor_id and effector_id are equal. This is the constraint that makes the overlap rule of §1.2 well-defined:
+
+I_i \cap I_j \neq \varnothing \;\Longrightarrow\; h_i \neq h_j
+
+becomes a comparison of pairs, so two people in third-person video who both use their left hand are correctly distinguished.
+
+For single-actor robot episodes with a left and a right gripper, actor_id is constant and the schema reduces to the conventional case. No special casing is required.
+
+A.5 Mask evaluation frame and visibility
+
+The mask evaluation frame is
+
+f_i^{\mathrm{eval}} = \min\bigl\{\, f \in [t_i^{\mathrm{on}},\, t_i^{\mathrm{on}} + 100\ \mathrm{ms}] : \mathrm{vis}(f) \ge 0.5 \,\bigr\}
+
+where \mathrm{vis}(f) is the fraction of the contacted object visible at frame f, and the upper end of the interval is clipped at t_i^{\mathrm{off}} so the interval remains inside the event. If the set is empty—meaning no frame in the interval has at least 50% visibility—then the mask is the median mask over visible frames in the interval, and mask_eval_frame records the frame closest to the median. If the object is never visible, mask_ref and mask_eval_frame are both null, and the event is excluded from the coupled metric but retained in the temporal metric and in the false-positive-per-minute count.
+
+This rule is what prevents onset-frame hand occlusion from dominating spatial scores: an evaluator that always sampled at t^{\mathrm{on}} would systematically penalize events whose onset is visually occluded by the approaching hand.
+
+A.6 Simulation metadata and force-threshold sensitivity
+
+Simulation episodes store F_{\min} in sim_force_threshold_n and the perturbation pair in sim_force_threshold_sensitivity. The oracle designation is derived as follows. Let \delta t^{\mathrm{on}}_+ be the absolute onset shift under F_{\min} + 0.5 F_{\min}, and similarly for the minus perturbation and for offset:
+
+\delta t^{\mathrm{on}}_{\pm} = \bigl|\, t^{\mathrm{on}}(F_{\min}) - t^{\mathrm{on}}(F_{\min} \pm 0.5 F_{\min}) \,\bigr|,
+\qquad
+\delta t^{\mathrm{off}}_{\pm} = \bigl|\, t^{\mathrm{off}}(F_{\min}) - t^{\mathrm{off}}(F_{\min} \pm 0.5 F_{\min}) \,\bigr|.
+
+Let the four quantities above be collected into a set \mathcal{D}. The episode’s oracle designation is
+
+\mathrm{designation} =
+\begin{cases}
+\mathrm{hard}, & \text{if } \operatorname{median}(\mathcal{D}) < 1\ \mathrm{frame}, \\[4pt]
+\mathrm{soft}, & \text{otherwise.}
+\end{cases}
+
+The threshold of one frame is chosen because one frame is the quantization floor at 30 fps; a label that moves by more than one frame under a \pm 50\% perturbation of the force threshold is not well-localized at the benchmark’s own temporal resolution. Soft-oracle episodes are reported separately and are not pooled with real-public episodes in any primary claim.
+
+The sensitivity values are computed by the simulation harness and are not annotated by hand. The schema records them so that a downstream user can verify the designation without rerunning the simulation.
+
+A.7 Sub-threshold coupling rate
+
+sub_threshold_couplings_per_min makes exclusion by definition measurable. It is computed by a coarse annotator who marks every coupling, regardless of duration, at 50 ms granularity:
+
+\rho_{\mathrm{sub}} = \frac{n_{\mathrm{sub}}}{T_{\mathrm{minutes}}},
+\qquad
+n_{\mathrm{sub}} = \#\{\text{couplings with duration} < \tau_{\min}\}.
+
+The coarse annotation is stored at coarse_annotation_ref so that the count is auditable. The rate is reported per stratum; a stratum with a high sub-threshold rate is one in which the task definition discards a large fraction of observable couplings, and the limitation section (§7) must name this.
+
+The purpose of this field is to make the answer to a question the specification would otherwise leave open—“how many taps, presses, and brief touches are being dropped by \tau_{\min}?”—available in the released data.
+
+A.8 Licensing and release
+
+Frames for public datasets (DROID, egocentric human video) are not redistributed. The benchmark releases timestamp overlays, video identifiers, and hashes. Frames and masks for the newly recorded held-out set are released under consent. The license field records the license of the annotation and any released media for that episode; the schema itself and the evaluator are released under a permissive license independent of the episode-level licenses.
+
+A.9 Conformant example
+
+A minimal single-actor, single-event episode:
+
+```json
+{
+  "schema_version": "4.0",
+  "episode_id": "real_00017",
+  "stratum": "real_public",
+  "source": "droid",
+  "fps": 30.0,
+  "frame_count": 640,
+  "resolution": [1280, 720],
+  "actors": [
+    { "actor_id": "a0", "effector_ids": ["left", "right"] }
+  ],
+  "sim_force_threshold_n": null,
+  "sim_force_threshold_sensitivity": null,
+  "sim_oracle_designation": null,
+  "events": [
+    {
+      "event_id": "e0",
+      "t_on": 100,
+      "t_off": 145,
+      "effector": { "actor_id": "a0", "effector_id": "left" },
+      "object": "mug",
+      "object_part": null,
+      "object_category": "container",
+      "mask_ref": "masks/real_00017_a0_left_100_145.png",
+      "mask_eval_frame": 103,
+      "t_manip": 115,
+      "event_type": "grasp",
+      "visibility": "visible",
+      "annotator_id": "ann_0"
+    }
+  ],
+  "sub_threshold_couplings_per_min": 1.5,
+  "double_annotated": true,
+  "coarse_annotation_ref": "coarse/real_00017.json",
+  "license": "CC-BY-NC-SA-4.0",
+  "video_ref": "sha256:1b3c...",
+  "notes": ""
+}
+```
+
+---
+
+Appendix B. Evaluator
+
+B.1 Design principles
+
+The evaluator implements every design decision that the specification commits to, and it does so in a way that is inspectable. Five decisions are load-bearing and are stated here explicitly because they are the places where a silent divergence between two implementations is most likely.
+
+1. Rounding is half-up and explicit. No language-default rounding is used.
+2. Temporal and coupled matchings are computed on their own admissible graphs. The coupled matching is not a post-hoc filter of the temporal matching.
+3. Aggregation is pooled across episodes. Episodes with n_G = 0 are retained in the pooled precision denominator.
+4. Average precision and AURC recompute the matching on thresholded prediction sets. They do not reuse the confidence-blind primary matching.
+5. Calibration labels y_j come from the confidence-blind coupled matching on the full prediction set. A confidence-priority variant is reported separately as a secondary diagnostic.
+
+The rationale for each decision is given inline below and in the release notes.
+
+B.2 Rounding rule
+
+Tolerances are specified in milliseconds and converted to frames by the half-up rule
+
+\Delta_{\mathrm{frames}} = \left\lfloor \frac{\Delta\, f_s}{1000} + \tfrac{1}{2} \right\rfloor .
+
+A half-up rule is specified because language-default rounding is banker’s rounding, which sends half-integers to the nearest even integer and therefore drifts differently at different frame rates. At f_s = 30 fps, \Delta = 250 ms gives 7.5 frames; half-up sends this to 8 frames (267 ms), floor sends it to 7 (233 ms), and banker’s rounding sends it to 8. The choice matters; it is not cosmetic, so it is stated and it is implemented explicitly.
+
+For each episode, the evaluator records both the nominal tolerance and the effective tolerance
+
+\Delta_{\mathrm{eff}} = \frac{\Delta_{\mathrm{frames}}}{f_s}\times 1000\ \mathrm{ms},
+
+which is the tolerance the episode actually sees after quantization. Every metric report includes delta_eff_ms_per_episode so a reader can reconstruct the quantization floor.
+
+B.3 Admissibility predicates
+
+For a ground-truth event e_i = (t_i^{\mathrm{on}}, t_i^{\mathrm{off}}, o_i, h_i, m_i) and a prediction \hat e_j = (\hat t_j^{\mathrm{on}}, \hat t_j^{\mathrm{off}}, \hat o_j, \hat h_j, \hat m_j, \hat c_j), with onset and offset errors
+
+\delta^{\mathrm{on}}_{ji} = |\hat t_j^{\mathrm{on}} - t_i^{\mathrm{on}}|,
+\qquad
+\delta^{\mathrm{off}}_{ji} = |\hat t_j^{\mathrm{off}} - t_i^{\mathrm{off}}|,
+
+the two predicates are
+
+A^{\mathrm{temp}}_{ji}
+=
+\mathbb{1}\!\left[
+\hat h_j = h_i
+\;\wedge\;
+\delta^{\mathrm{on}}_{ji} \le \Delta_{\mathrm{frames}}
+\;\wedge\;
+\delta^{\mathrm{off}}_{ji} \le \Delta_{\mathrm{frames}}
+\right],
+
+A^{\mathrm{coup}}_{ji}
+=
+A^{\mathrm{temp}}_{ji}
+\;\wedge\;
+\mathbb{1}\!\left[
+\operatorname{maskIoU}\bigl(\hat m_j, m_i;\, f_i^{\mathrm{eval}}\bigr) \ge \tau_{\mathrm{mask}}
+\right].
+
+The mask IoU is evaluated at the frame f_i^{\mathrm{eval}} selected by the rule of §A.5. If f_i^{\mathrm{eval}} is null — the object is never visible — then A^{\mathrm{coup}}_{ji} = 0 and the event is not eligible for coupled matching.
+
+B.4 Mask gate derivation
+
+The gate \tau_{\mathrm{mask}} is derived from the human mask agreement distribution on the double-annotated set, not chosen as a round number:
+
+\tau_{\mathrm{mask}} = \operatorname{clip}\!\left( Q_{0.25}\bigl(\mathcal{M}_{\mathrm{human}}\bigr),\; 0.30,\; 0.70 \right),
+
+where \mathcal{M}_{\mathrm{human}} is the empirical distribution of annotator-versus-annotator mask IoU over matched event pairs, and Q_{0.25} is the 25th percentile. The lower quartile is used so the gate is not tighter than the bulk of human agreement; the clip prevents degenerate values from a small sample. The reported primary coupled metric uses this gate. A sensitivity report is also produced at \tau \in \{0.30, 0.50\}, and if the ranking of the fixed baselines changes between gates, the coupled metric is declared gate-sensitive and no single gate is treated as definitive.
+
+B.5 Hungarian assignment with deterministic tie-breaking
+
+For either predicate, the cost matrix is
+
+C^{(\cdot)}_{ji} =
+\begin{cases}
+\dfrac{\alpha\,\delta^{\mathrm{on}}_{ji} + (1-\alpha)\,\delta^{\mathrm{off}}_{ji}}{2\,\Delta_{\mathrm{frames}}},
+& \text{if } A^{(\cdot)}_{ji} = 1, \\[8pt]
++\infty, & \text{otherwise,}
+\end{cases}
+
+with default \alpha = 0.5. The assignment maximizes cardinality and, among maximum-cardinality assignments, minimizes total cost. Ties are broken deterministically by ascending ground-truth index and then ascending prediction index. Concretely, if two assignments have equal cardinality and equal total cost, the assignment that matches the lexicographically smaller sequence of (ground-truth index, prediction index) pairs is chosen. Determinism matters because two implementations that agree on the cost matrix but disagree on ties will disagree on the metric.
+
+The coupled matching is computed by running the assignment on the graph induced by A^{\mathrm{coup}} directly, not by filtering a temporal matching. Running on the coupled graph makes it structurally impossible for a temporally admissible but mask-failing pair to occupy a slot that a pair satisfying both predicates would have taken.
+
+B.6 Pooled aggregation
+
+Within a stratum \mathcal{E}, counts are pooled:
+
+TP^{(\cdot)}(\mathcal{E}) = \sum_{E \in \mathcal{E}} TP^{(\cdot)}(E),
+\qquad
+n_P(\mathcal{E}) = \sum_{E \in \mathcal{E}} n_P(E),
+\qquad
+n_G(\mathcal{E}) = \sum_{E \in \mathcal{E}} n_G(E),
+
+P^{(\cdot)}(\mathcal{E}) = \frac{TP^{(\cdot)}(\mathcal{E})}{n_P(\mathcal{E})},
+\qquad
+R^{(\cdot)}(\mathcal{E}) = \frac{TP^{(\cdot)}(\mathcal{E})}{n_G(\mathcal{E})},
+\qquad
+F_1^{(\cdot)}(\mathcal{E}) = \frac{2\,P^{(\cdot)}(\mathcal{E})\,R^{(\cdot)}(\mathcal{E})}{P^{(\cdot)}(\mathcal{E}) + R^{(\cdot)}(\mathcal{E})}.
+
+Episodes with n_G(E) = 0 are retained. They contribute n_P(E) to the precision denominator, contribute n_P(E) to the false-positive count, and contribute zero to TP and n_G. Dropping them would silently remove their false positives from pooled precision and inflate scores. If n_G(\mathcal{E}) = 0 for the entire stratum, recall and F_1 are undefined; the evaluator returns NaN and reports fp_per_min in their place.
+
+B.7 Average precision and AURC with confidence-thresholded matching
+
+Average precision requires ranking by confidence, so matching must be recomputed on thresholded prediction sets. For each confidence threshold t,
+
+P_t = \{\hat e_j \in P : \hat c_j \ge t\},
+
+and the matching M^{(\cdot)}_t is computed on P_t with the same Hungarian rule and the same admissibility predicate. Precision and recall at threshold t are
+
+P^{(\cdot)}(t) = \frac{TP^{(\cdot)}(P_t)}{|P_t|},
+\qquad
+R^{(\cdot)}(t) = \frac{TP^{(\cdot)}(P_t)}{n_G(\mathcal{E})}.
+
+Average precision is the area under the resulting precision–recall curve using the standard interpolated-sum estimator over all distinct thresholds present in the data. The risk–coverage curve is obtained by sweeping coverage from 0 to 1 in confidence order and plotting the error rate of the retained predictions; AURC is its area. This is stated explicitly because it resolves a structural conflict: the primary F1 matching is confidence-blind, whereas AP and AURC are confidence-thresholded. The two are estimators of different quantities and are never conflated.
+
+B.8 Calibration labels: confidence-blind and confidence-priority variants
+
+The primary calibration label is
+
+y_j =
+\begin{cases}
+1, & \text{if } \hat e_j \text{ is a coupled true positive under } M_{\mathrm{coupled}}, \\
+0, & \text{otherwise,}
+\end{cases}
+
+where M_{\mathrm{coupled}} is the confidence-blind coupled matching on the full prediction set at \Delta_{\mathrm{primary}}. This is the same matching that produces the primary F_1. False negatives have no prediction and do not appear in the label set.
+
+A confidence-priority secondary variant is also reported, because the primary variant has a known structural property: a low-confidence prediction can in principle occupy a slot that a higher-confidence prediction would have taken, which makes confidence and correctness partially decoupled in the label set. The secondary variant is defined by processing predictions in descending confidence order and assigning each to its best available admissible ground-truth event. The two label variants are:
+
+y_j^{\mathrm{blind}} = \text{label under } M_{\mathrm{coupled}},
+\qquad
+y_j^{\mathrm{prio}} = \text{label under confidence-priority assignment.}
+
+If calibration conclusions differ between y_j^{\mathrm{blind}} and y_j^{\mathrm{prio}}, both are reported and neither is treated as definitive.
+
+The calibration estimators are: ECE with B = 10 equal-mass bins; the Brier score; the Brier Skill Score against the constant base-rate predictor; and the Murphy decomposition with B = 10 bins. Equal-mass binning is used because it has lower bias than equal-width binning in calibration-error estimation. The Brier Skill Score is reported because a constant predictor has \mathrm{BSS} = 0 and near-zero reliability error, so ECE or reliability alone would let a constant predictor appear to win calibration. Reliability is never reported without resolution or BSS. Calibration is reported only for models with coupled recall R^{\mathrm{coupled}} \ge 0.50 at \Delta_{\mathrm{primary}}; models below this threshold are reported as “calibration not interpretable at this operating point.”
+
+B.9 Cluster bootstrap
+
+Uncertainty is estimated by episode-level cluster bootstrap within stratum. Within a stratum \mathcal{E}, episodes are resampled with replacement, all counts of a selected episode are retained, and the pooled metrics are recomputed. This is repeated 1,000 times and 95% percentile intervals are reported.
+
+Because metrics are pooled, the bootstrap resamples are pooled recomputations, not averages of per-episode scores. Resampling an episode with n_G = 0 retains its false positives in the resampled precision denominator, so the interval reflects the false-positive variability of empty episodes rather than excluding it. The held-out set is reported with intervals but is not used for model selection.
+
+B.10 Full evaluator pseudocode
+
+```python
+def evaluate_stratum(episodes, delta_ms, tau_mask, alpha=0.5,
+                     calibration_recall_min=0.50):
+    """
+    Pooled metrics over one stratum.
+
+    Episodes with n_G == 0 are retained in the pooled precision denominator.
+    Temporal and coupled matchings are computed on their own admissible
+    graphs. AP/AURC recompute matching on confidence-thresholded sets.
+    Calibration labels come from the confidence-blind coupled matching;
+    a confidence-priority variant is reported separately.
+    """
+    tp_temp = tp_coup = n_P = n_G = fp = 0
+    matched_errors = {"temp": [], "coup": []}
+    delta_eff_ms = []
+
+    # --- per-episode pass ------------------------------------------------
+    for ep in episodes:
+        fps, gt, pred = ep.fps, ep.gt, ep.pred
+
+        # Half-up rounding; not language-default.
+        delta = math.floor(delta_ms * fps / 1000.0 + 0.5)
+        delta_eff_ms.append(delta / fps * 1000.0)
+        ep.delta_frames = delta
+        ep.delta_eff_ms  = delta / fps * 1000.0
+
+        # Independent matchings on their own admissible graphs.
+        M_temp = hungarian(
+            n_pred=len(pred), n_gt=len(gt),
+            admissible=lambda j, i: admissible_temporal(
+                pred[j], gt[i], delta),
+            cost=lambda j, i: weighted_cost(
+                pred[j], gt[i], delta, alpha),
+        )
+        M_coup = hungarian(
+            n_pred=len(pred), n_gt=len(gt),
+            admissible=lambda j, i: admissible_coupled(
+                pred[j], gt[i], delta, tau_mask),
+            cost=lambda j, i: weighted_cost(
+                pred[j], gt[i], delta, alpha),
+        )
+
+        tp_temp += len(M_temp)
+        tp_coup += len(M_coup)
+        n_P     += len(pred)
+        n_G     += len(gt)
+        fp      += len(pred) - len(M_coup)
+        matched_errors["temp"] += errors(M_temp, pred, gt, fps)
+        matched_errors["coup"] += errors(M_coup, pred, gt, fps)
+
+    # --- pooled metrics --------------------------------------------------
+    F1_temp = pooled_f1(tp_temp, n_P, n_G)
+    F1_coup = pooled_f1(tp_coup, n_P, n_G)
+    P_coup  = tp_coup / n_P if n_P else float("nan")
+    R_coup  = tp_coup / n_G if n_G else float("nan")
+
+    # --- AP and AURC: recompute matching on confidence-thresholded sets --
+    ap_coup, aurc_coup = confidence_ranked_metrics(
+        episodes, delta_ms, tau_mask, alpha,
+        predicate="coupled")
+
+    # --- calibration: blind and priority labels --------------------------
+    y_blind, c_blind, y_prio, c_prio = calibration_labels(
+        episodes, delta_ms, tau_mask, alpha)
+
+    if R_coup < calibration_recall_min:
+        calib_blind = "not interpretable (recall below threshold)"
+        calib_prio  = "not interpretable (recall below threshold)"
+    else:
+        calib_blind = calibrate(y_blind, c_blind)
+        calib_prio  = calibrate(y_prio,  c_prio)
+
+    return {
+        "F1_temp": F1_temp,
+        "F1_coup": F1_coup,
+        "precision_coup": P_coup,
+        "recall_coup": R_coup,
+        "fp_per_min": fp / total_minutes(episodes),
+        "MTE_temp": mean(matched_errors["temp"]) if matched_errors["temp"] else float("nan"),
+        "MTE_coup": mean(matched_errors["coup"]) if matched_errors["coup"] else float("nan"),
+        "AP_coup": ap_coup,
+        "AURC_coup": aurc_coup,
+        "calibration_blind": calib_blind,
+        "calibration_priority": calib_prio,
+        "delta_eff_ms_per_episode": delta_eff_ms,
+        "counts": {
+            "TP_temp": tp_temp, "TP_coup": tp_coup,
+            "n_P": n_P, "n_G": n_G, "FP": fp,
+        },
+    }
+
+
+def admissible_temporal(pred, gt, delta):
+    return (
+        pred.effector == gt.effector
+        and abs(pred.t_on  - gt.t_on)  <= delta
+        and abs(pred.t_off - gt.t_off) <= delta
+    )
+
+
+def admissible_coupled(pred, gt, delta, tau_mask):
+    if not admissible_temporal(pred, gt, delta):
+        return False
+    if gt.mask_eval_frame is None:
+        return False
+    iou = mask_iou(pred.mask, gt.mask, frame=gt.mask_eval_frame)
+    return iou >= tau_mask
+
+
+def weighted_cost(pred, gt, delta, alpha):
+    d_on  = abs(pred.t_on  - gt.t_on)
+    d_off = abs(pred.t_off - gt.t_off)
+    return (alpha * d_on + (1 - alpha) * d_off) / (2.0 * delta)
+
+
+def pooled_f1(tp, n_P, n_G):
+    if n_G == 0 or n_P == 0:
+        return float("nan")
+    p = tp / n_P
+    r = tp / n_G
+    if p + r == 0:
+        return 0.0
+    return 2 * p * r / (p + r)
+
+
+def hungarian(n_pred, n_gt, admissible, cost):
+    """
+    Maximum-cardinality, minimum-cost bipartite matching on the graph
+    induced by `admissible`. Forbidden edges have cost +inf.
+    Ties broken deterministically by ascending (gt_index, pred_index).
+    """
+    C = [[float("inf")] * n_gt for _ in range(n_pred)]
+    for j in range(n_pred):
+        for i in range(n_gt):
+            if admissible(j, i):
+                C[j][i] = cost(j, i)
+    # Hungarian algorithm with forbidden edges handled by large sentinel
+    # and post-hoc filtering; the deterministic tie-break is applied to
+    # the resulting assignment list by sorting (i, j) pairs lexicographically
+    # and comparing to the alternative assignment on equal cost. See the
+    # reference implementation for the exact lexicographic comparison.
+    assignment = _hungarian_max_card_min_cost(C)
+    return _deterministic_tie_break(C, assignment)
+
+
+def confidence_ranked_metrics(episodes, delta_ms, tau_mask, alpha, predicate):
+    """
+    AP and AURC by recomputing the matching on thresholded prediction sets.
+    Never reuses the confidence-blind primary matching.
+    """
+    preds = []
+    for ep in episodes:
+        for p in ep.pred:
+            preds.append((p.confidence, ep, p))
+    preds.sort(key=lambda x: -x[0])
+
+    precisions, recalls = [], []
+    for t in distinct_confidences(preds):
+        sample = [ep for ep in episodes]
+        for ep in sample:
+            ep.pred = [p for p in ep.pred if p.confidence >= t]
+        res = evaluate_stratum_no_calib(
+            sample, delta_ms, tau_mask, alpha, predicate)
+        precisions.append(res["precision"])
+        recalls.append(res["recall"])
+    return interpolated_ap(precisions, recalls), aurc(recalls, precisions)
+
+
+def calibration_labels(episodes, delta_ms, tau_mask, alpha):
+    """
+    Returns (y_blind, c_blind, y_prio, c_prio). The blind labels use the
+    coupled matching on the full prediction set; the priority labels use
+    confidence-priority assignment. Both are reported.
+    """
+    y_blind, c_blind = [], []
+    for ep in episodes:
+        M = hungarian_coupled(ep, delta_ms, tau_mask, alpha)
+        matched_pred_idx = {j for (j, _i) in M}
+        for j, p in enumerate(ep.pred):
+            y_blind.append(1 if j in matched_pred_idx else 0)
+            c_blind.append(p.confidence)
+
+    y_prio, c_prio = [], []
+    for ep in episodes:
+        order = sorted(range(len(ep.pred)),
+                       key=lambda j: -ep.pred[j].confidence)
+        used = set()
+        for j in order:
+            best = None
+            for i, g in enumerate(ep.gt):
+                if i in used:
+                    continue
+                if admissible_coupled(ep.pred[j], g, delta, tau_mask):
+                    c = weighted_cost(ep.pred[j], g, delta, alpha)
+                    if best is None or c < best[0]:
+                        best = (c, i)
+            if best is not None:
+                used.add(best[1])
+                y_prio.append(1)
+            else:
+                y_prio.append(0)
+            c_prio.append(ep.pred[j].confidence)
+
+    return y_blind, c_blind, y_prio, c_prio
+
+
+def calibrate(y, c, n_bins=10):
+    """ECE (equal-mass), Brier, BSS vs base rate, Murphy decomposition."""
+    y = np.asarray(y, float)
+    c = np.asarray(c, float)
+    bs = np.mean((c - y) ** 2)
+    ybar = y.mean()
+    bs_ref = ybar * (1 - ybar)
+    bss = 1.0 - bs / bs_ref if bs_ref > 0 else float("nan")
+    # Equal-mass bins.
+    order = np.argsort(c)
+    bins = np.array_split(order, n_bins)
+    rel = res = ece = 0.0
+    for b in bins:
+        if len(b) == 0:
+            continue
+        conf_b = c[b].mean()
+        acc_b  = y[b].mean()
+        w = len(b) / len(y)
+        ece += w * abs(acc_b - conf_b)
+        rel += w * (conf_b - acc_b) ** 2
+        res += w * (acc_b - ybar) ** 2
+    unc = ybar * (1 - ybar)
+    return {
+        "ECE": float(ece), "Brier": float(bs),
+        "BSS": float(bss),
+        "REL": float(rel), "RES": float(res), "UNC": float(unc),
+        "B": n_bins,
+    }
+
+
+def bootstrap(episodes, metric_fn, n=1000, seed=0):
+    """
+    Stratified episode-level cluster bootstrap.
+    Resamples episodes with replacement, retains all counts of a selected
+    episode, recomputes the pooled metric, and returns a 95% percentile
+    interval. Episodes with n_G == 0 are retained in each resample.
+    """
+    rng = random.Random(seed)
+    out = []
+    for _ in range(n):
+        sample = [rng.choice(episodes) for _ in episodes]
+        out.append(metric_fn(sample))
+    return percentile_interval(out, 0.95)
+```
+
+B.11 Test suite requirements
+
+The benchmark is not frozen until the following tests pass and are publicly visible. Each test is stated as an input–expectation pair; the reference implementation ships with a fixture for each.
+
+1. Empty predictions. A stratum in which every episode has n_P = 0 and n_G > 0 returns F_1 = 0, precision undefined (NaN), recall = 0, and does not crash.
+2. Empty ground truth per episode. A single episode with n_G = 0 is retained in the pooled n_P and contributes its predictions to the false-positive count. Pooled precision is lower than the same stratum with the episode removed.
+3. All episodes have n_G = 0. Recall and F_1 are NaN and fp_per_min is reported.
+4. Perfect predictions. Predictions exactly equal to ground truth yield F_1 = 1 at any \Delta \ge 0, and mask gate is irrelevant because \operatorname{maskIoU} = 1.
+5. All-forbidden edges. A prediction whose effector differs from every ground-truth event’s effector, or whose temporal error exceeds \Delta for all events, yields TP = 0 without crashing.
+6. Ties in the cost matrix. Two ground-truth events equidistant from one prediction; the assignment must choose the one with the smaller ground-truth index. Verified against a fixed fixture.
+7. Rounding. For \Delta = 250 ms and f_s = 30, \Delta_{\mathrm{frames}} = 8 and \Delta_{\mathrm{eff}} = 266.67 ms, not 7 frames. Verified for f_s \in \{15, 24, 30, 60\}.
+8. Mask fallback. An event whose first 100 ms are fully occluded but which is visible later receives a mask at the median-visible frame, not at onset.
+9. Empty mask reference. An event with mask_ref = null is excluded from the coupled metric and retained in the temporal metric and in the false-positive count.
+10. Coupled vs temporal separation. A ground-truth event with a bad mask yields TP_{\mathrm{coup}} = 0 but TP_{\mathrm{temp}} = 1; and a pair that fails temporal admissibility never enters the coupled graph even if its mask were perfect.
+11. AP/AURC does not reuse the confidence-blind matching. A synthetic case where a low-confidence prediction matches a good ground-truth event under the confidence-blind matching but a high-confidence prediction matches a different event at the same threshold; AP must be computed under the thresholded matching and must differ from the confidence-blind value.
+12. Calibration labels. A synthetic case where the confidence-blind and confidence-priority labels disagree; both are reported, and the primary reported BSS is from the blind labels.
+13. Bootstrap. Given a fixture of episodes, the bootstrap interval contains the point estimate, and resampling an episode with n_G = 0 changes the precision denominator in the resample.
+14. Hungarian determinism. Two calls to the assignment routine on the same cost matrix produce identical matchings under a permuted input order of the ground-truth and prediction lists.
+
+Any test failure is a release blocker; the benchmark is not frozen until the test suite passes and the fixtures are included in the released package.
+
+B.12 Release notes required with the evaluator
+
+The released evaluator must document, in the release notes and in the module-level docstrings, every design decision listed below. These are the places where two implementations could silently diverge, and the release notes are what makes the divergence detectable.
+
+· The half-up rounding rule and the effective-tolerance reporting per episode.
+· The deterministic tie-breaking rule: ascending ground-truth index, then ascending prediction index, applied to the lexicographically sorted list of matched pairs.
+· The separate construction of temporal and coupled matchings on their own admissible graphs, with a statement that neither is a filter of the other.
+· The confidence-thresholded recomputation used for AP and AURC, and the statement that it is distinct from the confidence-blind primary matching.
+· The calibration label variant convention: primary labels from the confidence-blind coupled matching, secondary labels from the confidence-priority assignment, both reported.
+· The retention of episodes with n_G = 0 in pooled counts, and the false-positive-per-minute reporting when the entire stratum has n_G = 0.
+· The mask evaluation frame rule and its median-visible fallback.
+· The derivation of \tau_{\mathrm{mask}} from the human mask agreement distribution, with the sensitivity sweep at \tau \in \{0.30, 0.50\} and the gate-sensitivity declaration when rankings change.
+· The cost-weight sensitivity at \alpha \in \{0.4, 0.6\} and the declaration of weighting-sensitivity when rankings change.
+· The calibration recall threshold R_{\min} = 0.50 and the “not interpretable” designation below it.
+· The episode-level cluster bootstrap procedure, including that resampling retains all counts of a selected episode and retains n_G = 0 episodes.
+· The simulation oracle designation rule (median label shift under \pm 50\% F_{\min} perturbation, threshold of one frame) and the statement that soft-oracle episodes are not pooled with real-public episodes for primary claims.
+
+ASCII Diagrams :
+
+Appendix A — Diagrams
+
+A.1 Annotation file structure (top-level tree)
+
+```
+┌────────────────────────────────────────────────────────────────────┐
+│  episode.json  (schema_version = "4.0")                            │
+└────────────────────────────────────────────────────────────────────┘
+                                   │
+   ┌───────────────┬───────────────┼───────────────┬───────────────┐
+   │               │               │               │               │
+   ▼               ▼               ▼               ▼               ▼
+┌─────────┐   ┌─────────┐    ┌──────────┐    ┌──────────┐   ┌──────────┐
+│ IDENTITY│   │ SOURCE  │    │  ACTORS  │    │ SIMUL.*  │   │  EVENTS  │
+│         │   │         │    │          │    │          │   │  [ ]     │
+│episode_ │   │stratum  │    │actors[]  │    │F_min     │   │          │
+│id       │   │source   │    │  actor_  │    │sens. +50 │   │  each    │
+│schema_  │   │fps      │    │  id      │    │sens. -50 │   │  event:  │
+│version  │   │frame_   │    │  eff_    │    │designation│   │  see A.2 │
+│         │   │count    │    │  ids[]   │   │(null for │   │          │
+│         │   │resolut. │    │          │   │non-sim)  │   │          │
+└─────────┘   └─────────┘    └──────────┘    └──────────┘   └──────────┘
+   │                                                            
+   │         ┌──────────────┬──────────────┬──────────────┐     
+   │         ▼              ▼              ▼              ▼     
+   │   ┌───────────┐  ┌───────────┐  ┌───────────┐  ┌───────────┐
+   │   │  RELEASE  │  │ ANNOTATION│  │ SUB-      │  │  COARSE   │
+   │   │  META     │  │  META     │  │ THRESHOLD │  │  REF      │
+   │   │           │  │           │  │           │  │           │
+   │   │license    │  │double_    │  │sub_thresh │  │coarse_    │
+   │   │video_ref  │  │annotated  │  │_couplings_│  │annotation_│
+   │   │(sha256)   │  │           │  │per_min    │  │ref        │
+   │   │           │  │notes      │  │(rate of   │  │           │
+   │   │           │  │           │  │couplings  │  │(audit     │
+   │   │           │  │           │  │< tau_min) │  │ trail)    │
+   │   └───────────┘  └───────────┘  └───────────┘  └───────────┘
+   │
+   ▼
+(media not redistributed for public strata;
+ masks released externally, referenced by path)
+```
+
+A.2 Event record: field relationships
+
+```
+                       t_on                    t_off
+                         │                       │
+                         ▼                       ▼
+  frame:   ...  0 ───────[════════════════════════]──────  T
+                         │                       │
+                         │◄──── D = (t_off - t_on) / fps ────►│
+                         │                       │
+                         │                       │
+  ┌──────────────────────┼───────────────────────┼──────────────────┐
+  │                      ▼                       ▼                  │
+  │   ┌──────────────┐   ┌──────────────┐   ┌──────────────────┐    │
+  │   │ t_man (opt.) │   │  MASK WINDOW │   │   interval rule  │    │
+  │   │ first frame  │   │  [t_on,      │   │   half-open      │    │
+  │   │ where object │   │   min(t_on + │   │   [t_on, t_off)  │    │
+  │   │ state begins │   │   100 ms,    │   │   t_off is first │    │
+  │   │ to change    │   │   t_off)]    │   │   frame with     │    │
+  │   │              │   │              │   │   no coupling    │    │
+  │   │ NOT used in  │   │  first frame │   │   for >= tau_min │    │
+  │   │ primary F1   │   │  with >= 50% │   │                  │    │
+  │   │              │   │  visibility  │   │                  │    │
+  │   └──────────────┘   │  else median │   │                  │    │
+  │                      │  of visible  │   │                  │    │
+  │                      │  frames      │   │                  │    │
+  │                      │              │   │                  │    │
+  │                      │ -> mask_ref  │   │                  │    │
+  │                      │ -> mask_eval │   │                  │    │
+  │                      │    _frame    │   │                  │    │
+  │                      └──────────────┘   └──────────────────┘    │
+  └──────────────────────────────────────────────────────────────────┘
+
+  ┌──────────────────────────────────────────────────────────────────┐
+  │ ACTOR-LOCAL EFFECTOR                                            │
+  │                                                                 │
+  │   effector = { actor_id : "a0", effector_id : "left" }          │
+  │                                                                 │
+  │   actor_id must appear in top-level actors[]                    │
+  │   effector_id must appear in that actor's effector_ids[]        │
+  │                                                                 │
+  │   Two effectors match iff BOTH fields match.                    │
+  │   This distinguishes (person A, left hand) from                 │
+  │   (person B, left hand) in third-person video.                  │
+  └──────────────────────────────────────────────────────────────────┘
+```
+
+A.3 Mask evaluation frame selection
+
+```
+   t_on                                             t_off
+     │                                               │
+     ▼                                               ▼
+   ──┼─────────────[ 100 ms window ]───────────────┼──
+     │             │                               │
+     │             ▼                               │
+     │   scan frames in [t_on, min(t_on+100ms, t_off)]
+     │             │                               │
+     │             ▼                               │
+     │       ┌───────────────────┐                 │
+     │       │ visible frac ≥0.5?│                 │
+     │       └───────────────────┘                 │
+     │           │           │                     │
+     │         yes           no                    │
+     │           │           │                     │
+     │           ▼           ▼                     │
+     │      first        ┌────────────────┐        │
+     │      such frame   │ any frame in   │        │
+     │      is eval      │ window visible?│        │
+     │      frame        └────────────────┘        │
+     │                     │          │            │
+     │                   yes          no           │
+     │                     │          │            │
+     │                     ▼          ▼            │
+     │              median-visible  mask_ref=null  │
+     │              frame           event excluded │
+     │                              from coupled   │
+     │                              metric         │
+     ▼                                             ▼
+   (evaluator records eval frame; edge case is covered by
+    unit test B.11.8 and B.11.9)
+```
+
+A.4 Simulation oracle designation
+
+```
+     F_min (stored in episode)
+        │
+        ▼
+   ┌────────────────────────────────────────────────────┐
+   │  run physics oracle at three thresholds:           │
+   │    F_min - 0.5*F_min   (i.e. 0.5 * F_min)          │
+   │    F_min                                           │
+   │    F_min + 0.5*F_min   (i.e. 1.5 * F_min)          │
+   └────────────────────────────────────────────────────┘
+        │
+        ▼
+   four label shifts:
+     δt_on  under +50%
+     δt_on  under -50%
+     δt_off under +50%
+     δt_off under -50%
+        │
+        ▼
+   median( shifts ) < 1 frame ?
+        │
+   ┌────┴────┐
+   │         │
+  YES        NO
+   │         │
+   ▼         ▼
+ ┌──────┐  ┌──────┐
+ │ hard │  │ soft │
+ │oracle│  │oracle│
+ └──────┘  └──────┘
+   │         │
+   │         └──► NOT pooled with real-public
+   │              strata for primary claims;
+   │              reported separately
+   ▼
+  eligible for pooled simulation metrics
+```
+
+A.5 Sub-threshold coupling rate (making exclusion visible)
+
+```
+  couplings of duration < tau_min = max(100 ms, 3 frames)
+        │
+        │ (tau_min at 30 fps = 3 frames = 100 ms)
+        ▼
+  ┌────────────────────────────────────────────────────────────┐
+  │ coarse annotator marks EVERY coupling at 50 ms granularity │
+  │ (independent of the event-level annotation)                │
+  └────────────────────────────────────────────────────────────┘
+        │
+        ▼
+  n_sub  = number of couplings with duration < tau_min
+  T_min  = episode duration in minutes
+        │
+        ▼
+  sub_threshold_couplings_per_min = n_sub / T_min
+        │
+        ▼
+  reported per stratum; a high rate is named in the limitations
+  section as a stratum in which the task definition discards a
+  large fraction of observable couplings
+```
+
+---
+
+Appendix B — Diagrams
+
+B.1 Evaluator pipeline (end-to-end)
+
+```
+  ┌──────────────┐
+  │  episodes    │  (one stratum at a time)
+  └──────┬───────┘
+         │
+         ▼
+  ┌───────────────────────────────────────────────────────────────┐
+  │  PER-EPISODE PASS                                             │
+  │                                                               │
+  │   ┌──────────────┐                                            │
+  │   │ Δ_frames =   │  half-up rounding (NOT banker's)           │
+  │   │ floor(Δ*f/   │                                            │
+  │   │ 1000 + 0.5)  │  Δ_eff_ms reported per episode             │
+  │   └──────┬───────┘                                            │
+  │          │                                                    │
+  │          ▼                                                    │
+  │   ┌───────────────────────┐   ┌───────────────────────┐      │
+  │   │  M_temp  (Hungarian)  │   │  M_coup  (Hungarian)  │      │
+  │   │  on A_temp graph      │   │  on A_coup graph      │      │
+  │   └───────────┬───────────┘   └───────────┬───────────┘      │
+  │               │                           │                  │
+  │               ▼                           ▼                  │
+  │      accumulate           accumulate                         │
+  │      TP_temp,             TP_coup,                           │
+  │      matched_errors       matched_errors                     │
+  │                           FP                                 │
+  │                                                               │
+  │   (n_P and n_G accumulated for both; n_G == 0 episodes ARE   │
+  │    retained in n_P so their false positives enter precision) │
+  └───────────────────────────────────────────────────────────────┘
+         │
+         ▼
+  ┌───────────────────────────────────────────────────────────────┐
+  │  POOLED METRICS                                               │
+  │     P = TP / n_P   R = TP / n_G   F1 = 2PR / (P+R)            │
+  │     fp_per_min = FP / total_minutes                           │
+  └───────────────────────────────────────────────────────────────┘
+         │
+         ├──►  ┌───────────────────────────────────────────────┐
+         │     │  AP / AURC                                    │
+         │     │    confidence-thresholded matching            │
+         │     │    (re-runs Hungarian at each threshold;      │
+         │     │     NOT the primary matching)                 │
+         │     └───────────────────────────────────────────────┘
+         │
+         ├──►  ┌───────────────────────────────────────────────┐
+         │     │  CALIBRATION                                  │
+         │     │    labels y_j from M_coup (blind)             │
+         │     │    labels y_j^prio from confidence-priority   │
+         │     │    if R_coup < 0.50 -> "not interpretable"    │
+         │     └───────────────────────────────────────────────┘
+         │
+         └──►  ┌───────────────────────────────────────────────┐
+               │  BOOTSTRAP (per stratum)                      │
+               │    episode-level cluster, 1000 reps           │
+               │    retains all counts of selected episode     │
+               │    retains n_G == 0 episodes                  │
+               └───────────────────────────────────────────────┘
+```
+
+B.2 Temporal vs coupled matching — separate graphs
+
+```
+  TEMPORAL GRAPH  A_temp(j,i)               COUPLED GRAPH  A_coup(j,i)
+  ─────────────────────────────             ──────────────────────────────
+  edge iff:                                 edge iff:
+    effector match                            effector match
+    AND |Δt_on | ≤ Δ_frames                   AND |Δt_on | ≤ Δ_frames
+    AND |Δt_off| ≤ Δ_frames                   AND |Δt_off| ≤ Δ_frames
+                                              AND maskIoU(j,i) ≥ τ_mask
+
+     pred_j ────► gt_i (admissible)            pred_j ────► gt_i (admissible)
+     pred_j ──X── gt_k (wrong effector         pred_j ──X── gt_k (mask IoU
+                       or out of tolerance)                    < τ_mask)
+     pred_m ────► gt_k (admissible)            pred_m ────► gt_k (admissible)
+
+  ┌──────────────────────────────────────┐
+  │  M_temp = Hungarian(A_temp)          │  M_coup = Hungarian(A_coup)
+  │  TP_temp = |M_temp|                  │  TP_coup = |M_coup|
+  └──────────────────────────────────────┘
+  ┌──────────────────────────────────────┐
+  │  WRONG: M_coup ≠ filter(M_temp)      │
+  │  RUN ASSIGNMENT ON THE COUPLED GRAPH │
+  │  DIRECTLY — not post-hoc filtering   │
+  └──────────────────────────────────────┘
+
+  Why: a pair that passes A_temp but fails A_coup cannot "steal" a
+  slot from a pair that would pass both — because the coupled graph
+  does not contain that pair at all.
+```
+
+B.3 Hungarian cost matrix and deterministic tie-breaking
+
+```
+                       ground-truth events
+                        i=0    i=1    i=2   ...
+        ┌─────────────────────────────────────────────────┐
+   j=0  │   c(0,0)   c(0,1)   ∞      │                  │
+        │                                                 │
+   j=1  │   ∞        c(1,1)   c(1,2) │                  │
+        │                                                 │
+   j=2  │   c(2,0)   ∞        c(2,2) │                  │
+        │                                                 │
+   ...  │                                                 │
+        └─────────────────────────────────────────────────┘
+
+  c(j,i) = (α·δ_on + (1−α)·δ_off) / (2·Δ_frames)     α default 0.5
+  ∞      = forbidden edge (predicate false)
+
+  assignment maximizes cardinality, then minimizes total cost;
+  ties broken by ascending (gt_index, pred_index) pairs — verified
+  by test B.11.6 and B.11.14
+
+  ┌───────────────────────────────────────────────────────────┐
+  │  SENSITIVITY:  α ∈ {0.4, 0.6}  (cost-weight perturbation) │
+  │  if ranking changes, both matchings reported;             │
+  │  neither treated as definitive                            │
+  └───────────────────────────────────────────────────────────┘
+```
+
+B.4 AP/AURC — confidence-thresholded matching (distinct from primary)
+
+```
+  predictions sorted by confidence (descending)
+       ▼
+  ┌─────────────────────────────────────────────────────────────┐
+  │  for each threshold t in distinct confidence values:        │
+  │                                                             │
+  │     P_t = { p : c(p) ≥ t }     ← thresholded subset         │
+  │                                                             │
+  │     M_coup(t) = Hungarian( A_coup restricted to P_t )       │
+  │                                                             │
+  │     P(t) = TP(M_coup(t)) / |P_t|                            │
+  │     R(t) = TP(M_coup(t)) / n_G                              │
+  │                                                             │
+  │  AP  = interpolated area under (R(t), P(t)) curve           │
+  │  AURC = area under risk–coverage curve (error vs coverage)  │
+  └─────────────────────────────────────────────────────────────┘
+       ▲
+       │
+  ┌────────────────────────────────────────────────────────────┐
+  │  IMPORTANT: AP/AURC never reuse the primary (confidence-   │
+  │  blind) matching. The primary F1 and AP are estimators of  │
+  │  different quantities; they are never conflated.           │
+  │                                                            │
+  │  test B.11.11 checks that AP under thresholded matching    │
+  │  differs from AP if the primary matching were reused       │
+  └────────────────────────────────────────────────────────────┘
+```
+
+B.5 Calibration label variants (blind vs priority)
+
+```
+  ┌──────────────────────────────────────────────────────────────┐
+  │  PRIMARY (blind) LABELS                                      │
+  │                                                              │
+  │     for each prediction j:                                   │
+  │        y_j = 1  if j ∈ matched pairs of M_coup(full set)     │
+  │        y_j = 0  otherwise                                    │
+  │                                                              │
+  │     M_coup is the confidence-blind coupled Hungarian         │
+  │     matching — the same matching that produces the           │
+  │     primary F1.                                              │
+  │                                                              │
+  │     PROPERTY: a low-confidence prediction can occupy a       │
+  │     slot that a higher-confidence prediction would have      │
+  │     taken. Confidence and correctness are partially          │
+  │     decoupled in the label set.                              │
+  └──────────────────────────────────────────────────────────────┘
+  ┌──────────────────────────────────────────────────────────────┐
+  │  SECONDARY (priority) LABELS                                 │
+  │                                                              │
+  │     process predictions in descending confidence order:      │
+  │        for j in order:                                       │
+  │           assign j to its best available admissible          │
+  │           ground-truth event (min cost among free events)    │
+  │           y_j^prio = 1 if assigned, else 0                   │
+  │                                                              │
+  │     PROPERTY: confidence directly controls matching order.   │
+  └──────────────────────────────────────────────────────────────┘
+        │
+        ▼
+  if calibration( y_blind ) ≠ calibration( y_prio )
+        BOTH are reported; neither treated as definitive
+```
+
+B.6 Calibration estimators (BSS guards against constant predictor)
+
+```
+   y_j  (0/1)          c_j  (confidence in [0,1])
+        │                     │
+        └──────────┬──────────┘
+                   ▼
+  ┌────────────────────────────────────────────────────────────────┐
+  │  Equal-mass binning, B = 10  (lower bias than equal-width)     │
+  │                                                                │
+  │    ECE = Σ_b (|S_b|/K) · | acc(S_b) − conf(S_b) |               │
+  │    BS  = (1/K) Σ_j (c_j − y_j)²                                 │
+  │    BS_ref = ȳ (1 − ȳ)                                          │
+  │    BSS = 1 − BS / BS_ref                                       │
+  │    Murphy:  BS = REL − RES + UNC                               │
+  │             REL = Σ_b (n_b/K)(conf_b − acc_b)²                 │
+  │             RES = Σ_b (n_b/K)(acc_b − ȳ)²                      │
+  │             UNC = ȳ (1 − ȳ)                                    │
+  └────────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────┐
+  │  GUARD: constant predictor (c_j = ȳ) has ECE ≈ 0 but BSS = 0 │
+  │  -> reporting ECE or REL alone would let it "win" calibration│
+  │  -> BSS is always reported; REL is never reported alone     │
+  └─────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────┐
+  │  RECALL GATE:  if R_coup < 0.50 at Δ_primary                 │
+  │                ->  "calibration not interpretable at this    │
+  │                     operating point"                         │
+  │  prevents selective calibration reporting on easy subsets   │
+  └─────────────────────────────────────────────────────────────┘
+```
+
+B.7 Episode-level cluster bootstrap
+
+```
+  stratum = [E_1, E_2, E_3, ..., E_n]   (n episodes, all events per ep)
+
+  resample: pick n episodes WITH REPLACEMENT
+        ┌──────────────────────────────────────────────────┐
+        │  E_1  E_1  E_3  E_7  E_3  ...  E_2               │
+        │   ↑                     ↑                        │
+        │  same episode         duplicate in sample        │
+        │  appears twice        (its counts counted twice) │
+        └──────────────────────────────────────────────────┘
+                    │
+                    ▼
+        retain ALL counts of a selected episode
+        (TP, n_P, n_G, FP) — episode is atomic
+                    │
+                    ▼
+        recompute POOLED metrics on the resample
+                    │
+                    ▼
+        repeat 1000 times  ->  percentile interval (95%)
+
+  ┌───────────────────────────────────────────────────────────────┐
+  │  WHY episode-level: events inside one episode are correlated  │
+  │  (scene, actor, lighting, object, camera); resampling events  │
+  │  independently would underestimate uncertainty.               │
+  │                                                               │
+  │  WHY pooled recomputation: pool-of-counts is coherent with    │
+  │  the bootstrap; averaging per-episode scores is not.          │
+  │                                                               │
+  │  EPISODE WITH n_G = 0 IS RETAINED in every resample:          │
+  │  its false positives still enter the precision denominator.   │
+  └───────────────────────────────────────────────────────────────┘
+```
+
+B.8 Tolerance decision tree (pre-registered, before any model runs)
+
+```
+  START:  pre-register Δ_primary = 250 ms
+        │
+        ▼
+  ┌──────────────────────────────────────────────────────────────┐
+  │  measure human A-vs-human B F1(250) on 30 double-annotated   │
+  │  episodes, computed with the SAME matching code and the      │
+  │  SAME pooled aggregation used for models                     │
+  └──────────────────────────────────────────────────────────────┘
+        │
+        ▼
+  ┌──────────────────────────────────────────────────────────────┐
+  │  decision rule applies to LOWER BOUND of 95% cluster         │
+  │  bootstrap interval — NOT the point estimate                 │
+  │                                                              │
+  │     L_250 ≥ 0.90 ?                                           │
+  └──────────────────────────────────────────────────────────────┘
+        │
+   ┌────┴────┐
+   │         │
+  YES        NO
+   │         │
+   │         ▼
+   │   ┌──────────────────────────────────────┐
+   │   │  set Δ_primary = 500 ms              │
+   │   │  compute L_500                       │
+   │   └──────────────┬───────────────────────┘
+   │                  │
+   │          ┌───────┴───────┐
+   │          │               │
+   │       L_500 ≥ 0.90      L_500 < 0.90
+   │          │               │
+   │          ▼               ▼
+   │   ┌────────────┐   ┌──────────────────────────────────┐
+   │   │ Δ_primary  │   │ report as HUMAN-NOISY at both    │
+   │   │ = 500 ms   │   │ tolerances; do NOT rank on raw   │
+   │   │ proceed    │   │ F1; report human-parity normalized│
+   │   │            │   │ score and recall–precision curve │
+   │   └────────────┘   │ at multiple tolerances           │
+   │                    └──────────────────────────────────┘
+   ▼
+  ┌────────────────────────────────────────────────────────────┐
+  │  proceed with Δ_primary at the decided value              │
+  │  (either 250 or 500 ms)                                    │
+  │                                                            │
+  │  never tune per model; never judge at finer tolerance      │
+  │  than measured human noise floor                           │
+  └────────────────────────────────────────────────────────────┘
+
+  STRATIFICATION: the 30 episodes are stratified across scene types
+  (tabletop, cluttered, deformable, bimanual, varying lighting and
+  viewpoint); if any stratum has < 5 episodes, the noise floor is
+  reported stratified as well as pooled, and the pooled value is
+  not used alone for the decision.
+```
+
+B.9 Mask gate derivation (mirrors the tolerance logic)
+
+```
+  ┌──────────────────────────────────────────────────────────────┐
+  │  from 30 double-annotated episodes:                          │
+  │    M_human = distribution of annotator-vs-annotator mask IoU │
+  │              over matched event pairs                        │
+  └──────────────────────────────────────────────────────────────┘
+        │
+        ▼
+  τ_mask = clip( Q_0.25(M_human),  0.30,  0.70 )
+
+  (lower quartile, not median, so the gate is not tighter than
+   the bulk of human agreement; clip prevents small-sample
+   degeneracy)
+
+        │
+        ▼
+  ┌──────────────────────────────────────────────────────────────┐
+  │  sensitivity sweep:  report coupled F1 at                   │
+  │     τ = τ_mask         (primary)                             │
+  │     τ = 0.30           (coarse)                              │
+  │     τ = 0.50           (round number, for comparison)        │
+  │                                                              │
+  │  if ranking of fixed baselines changes between gates:        │
+  │     coupled metric declared GATE-SENSITIVE;                  │
+  │     no single gate treated as definitive                     │
+  └──────────────────────────────────────────────────────────────┘
+
+  ┌──────────────────────────────────────────────────────────────┐
+  │  WHY not just 0.5: CRID reports human spatial IoU 0.57;      │
+  │  a 0.5 gate sits barely below the human spatial noise floor │
+  │  and would penalize models for human disagreement itself.    │
+  └──────────────────────────────────────────────────────────────┘
+```
+
+B.10 End-to-end evaluator flowchart
+
+```
+              ┌──────────────────────┐
+              │  episodes in a       │
+              │  stratum             │
+              └──────────┬───────────┘
+                         │
+           ┌─────────────┼─────────────┐
+           ▼             ▼             ▼
+     ┌───────────┐ ┌───────────┐ ┌───────────┐
+     │ Δ_frames  │ │ per-ep    │ │ accum     │
+     │ (half-up) │ │ matching  │ │ counts    │
+     │ Δ_eff_ms  │ │ M_temp    │ │ TP_temp   │
+     │ reported  │ │ M_coup    │ │ TP_coup   │
+     │           │ │ (separate │ │ n_P, n_G  │
+     │           │ │  graphs)  │ │ FP        │
+     └─────┬─────┘ └─────┬─────┘ └─────┬─────┘
+           │             │             │
+           └─────────────┼─────────────┘
+                         │
+                         ▼
+           ┌──────────────────────────────┐
+           │  POOLED METRICS              │
+           │    F1_temp, F1_coup          │
+           │    precision, recall         │
+           │    fp_per_min                │
+           │    MTE_temp, MTE_coup        │
+           │    Δ_eff_ms list             │
+           └──────────────┬───────────────┘
+                          │
+           ┌──────────────┼──────────────┬──────────────┐
+           ▼              ▼              ▼              ▼
+     ┌───────────┐  ┌───────────┐  ┌───────────┐  ┌───────────┐
+     │  AP/AURC  │  │ CALIB     │  │ BOOTSTRAP │  │ REPORT    │
+     │  thr.     │  │  y_blind  │  │ episode-  │  │ fields    │
+     │  matching │  │  y_prio   │  │  level    │  │ per B.10  │
+     │  (not the │  │  R<0.5 →  │  │  1000     │  │ + notes   │
+     │  primary) │  │  "not     │  │  reps     │  │ per B.12  │
+     │           │  │   interp" │  │           │  │           │
+     └───────────┘  └───────────┘  └───────────┘  └───────────┘
+```
+
+B.11 Test suite coverage map
+
+```
+  ┌──────────────────────────────────────────┬──────────────────┐
+  │  test (B.11)                              │  guards against  │
+  ├──────────────────────────────────────────┼──────────────────┤
+  │ 1. empty predictions                      │  crash           │
+  │ 2. empty ground truth (per episode)       │  silent precision│
+  │                                           │  inflation       │
+  │ 3. all episodes n_G = 0                   │  NaN handling    │
+  │ 4. perfect predictions                    │  metric sanity   │
+  │ 5. all-forbidden edges                    │  crash           │
+  │ 6. ties in cost matrix                    │  nondeterminism  │
+  │ 7. rounding (Δ=250, fps=30 → 8 frames)    │  banker's        │
+  │                                           │  rounding drift  │
+  │ 8. mask fallback to median visible frame  │  onset occlusion │
+  │                                           │  bias            │
+  │ 9. empty mask reference                   │  coupled metric  │
+  │                                           │  poisoning       │
+  │10. coupled vs temporal separation         │  wrong-graph     │
+  │                                           │  matching        │
+  │11. AP/AURC does not reuse primary matching│  confidence-     │
+  │                                           │  blind AP bug    │
+  │12. calibration label variant disagreement │  label           │
+  │                                           │  conflation      │
+  │13. bootstrap retains n_G = 0 episodes     │  denominator     │
+  │                                           │  drift           │
+  │14. Hungarian determinism                  │  implementation  │
+  │                                           │  divergence      │
+  └──────────────────────────────────────────┴──────────────────┘
+
+  ALL tests pass -> benchmark may be frozen.
+  ANY test fails -> release blocker.
+  Fixtures are shipped with the released package.
+```
+
