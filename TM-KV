@@ -1,0 +1,1652 @@
+TM-KV v0.3
+
+Thermally Constrained KV-State Restoration: A Discrete-Time Control Formulation with Timescale Analysis
+
+Author: Ouadi Maakoul and SI TEAM
+
+Status: Theoretical Research Draft v0.3 — Revised Under Adversarial Review
+
+Date: 18 December 2026
+
+Research scope: Mathematical modelling and theoretical analysis. No empirical hardware benchmarks, proprietary traces, or experimentally validated performance improvements are claimed. This version incorporates validated corrections from adversarial review; the predicted outcome of Test T3 is negative and is stated before empirical work.
+
+---
+
+Abstract
+
+Large language model (LLM) inference operates under competition for high-bandwidth memory (HBM), host–device bandwidth, compute, and thermal headroom. When KV-cache demand exceeds HBM capacity, serving systems must retain, offload, or recompute KV states. These actions have different costs, and their consequences are coupled through resource contention and the accelerator's thermal dynamics.
+
+This paper introduces TM-KV v0.3, a theoretical framework for analysing thermally constrained KV-state restoration as a discrete-time controlled dynamical system. The state includes temperature, residency, transfer progress, and resource queues. Four principal results are established under explicit assumptions:
+
+1. State-dependent thermal safety. A discrete-time control-barrier condition characterizes the set of thermally safe actions at the current state and is strictly less conservative than the steady-state power threshold of v0.2. The condition permits temporary power excursions when thermal margin exists.
+2. Conditional switching with explicit temperature dependence. The recomputation–offloading cost difference is written as D_k(T_t, q_t), and the switching threshold is stated as \phi(T_t)\,D_k(T_t, q_t) > c_k^{\mathrm{REC}}. When the thermal-risk term is evaluated at the current state, \Delta\Psi_k = 0 and the threshold simplifies; when evaluated at the next state, D_k depends on the thermal transition and the closed form is no longer available. Both cases are stated.
+3. Closed perturbation bound and timescale prediction. The one-step thermal perturbation bound is closed with \delta T = b(P_{\mathrm{REC}} - P_{\mathrm{OFF}}), giving |\Delta c_{\mathrm{next}}| \le F_k L_\phi b |\Delta P|/(\Pi_{\mathrm{peak}}\phi_{\min}^2). Since b \approx \Delta t/C_{\mathrm{th}}, per-block thermal switching is predicted to be negligible at millisecond scheduling intervals against second-scale thermal constants. The relevant control variable is the aggregate recompute duty cycle over \tau_{\mathrm{th}}. A two-timescale architecture—a slow thermal controller setting a shadow price \lambda_T on recompute energy, and a fast per-block rule using it—is proposed as the appropriate realization.
+4. Submodular dependency-aware restoration. The closure-aware restoration work is a weighted coverage function, hence monotone submodular. A mixed resident/load/recompute ancestor cost couples the dependency graph to the HBM capacity constraint. The greedy guarantee for monotone submodular maximization under a cardinality constraint applies to fixed thermal state and residency.
+
+The framework predicts a negative result for its own Test T3: per-block \Delta T is likely negligible under realistic scheduling intervals. This prediction is stated before empirical validation, in accordance with the falsification protocol. The thermal contribution is therefore expected to be second-order at the per-block level and first-order at the aggregate duty-cycle level, if it is first-order anywhere. If empirical testing confirms the negative prediction, the thermal component should be narrowed to the aggregate-duty-cycle regime rather than maintained through increasingly elaborate per-block assumptions.
+
+Keywords: Large language models, KV cache, inference scheduling, memory management, thermal dynamics, control-barrier functions, submodular optimization, discrete-time control, two-timescale control.
+
+---
+
+1. Introduction
+
+1.1 Background
+
+Autoregressive Transformer inference requires repeated use of key–value (KV) states. As context lengths and concurrency grow, HBM capacity becomes a constraint. A serving system may retain selected KV states in HBM, offload them to host memory, or evict and recompute them when needed. These actions create different demands: retention consumes HBM, offloading consumes interconnect bandwidth, and recomputation consumes compute and may increase instantaneous power.
+
+1.2 Research problem
+
+Existing cost-based formulations compare nominal latency or computational expense. Under sustained inference, effective recomputation throughput may depend on thermal state. If thermal throttling reduces throughput, recomputation attractive at nominal conditions may become less attractive at elevated temperature. Simultaneously, offloading may be expensive when communication resources are congested.
+
+The central question is:
+
+Under what conditions does the marginal thermal state of an accelerator change the optimal choice between KV-state recomputation and offloading after accounting for asynchronous I/O overlap, compute contention, and aggregate workload power?
+
+1.3 What changed from v0.2
+
+The adversarial review of v0.2 identified four defects that affect the core claim. This version corrects them:
+
+· D_k now depends explicitly on T_t. In v0.2, \Delta\Psi_k was zero at the current state, so the claimed temperature dependence of D_k was not well-defined. In v0.3, D_k(T_t, q_t) is written explicitly, and both the myopic-\Psi and next-state-\Psi cases are stated.
+· Proposition 2 is closed with b and \Delta P. In v0.2, the bound was stated without evaluating \delta T. In v0.3, \delta T = b(P_{\mathrm{REC}} - P_{\mathrm{OFF}}) and the resulting timescale conclusion is drawn: per-block thermal perturbation is negligible, and the relevant variable is aggregate duty cycle.
+· Lemma 1 is replaced by a state-dependent control-barrier condition. The v0.2 steady-state threshold was sufficient but open-loop. The v0.3 condition uses the current thermal margin and defines \mathcal A(s) directly.
+· Proposition 3 is upgraded to submodularity and coupled to residency. The v0.2 subadditivity result is strengthened to monotone submodularity, and a mixed resident/load/recompute ancestor cost couples the dependency graph to the HBM capacity constraint.
+
+1.4 Scope and exclusions
+
+This formulation does not claim universal applicability across GPU architectures, a validated thermal model for multi-die accelerators, empirical superiority over existing schedulers, a new hardware throttling mechanism, or a proven optimal online algorithm. The purpose is a minimal theoretical foundation that can be extended and experimentally evaluated.
+
+---
+
+2. Mathematical Preliminaries and Dimensional Normalization
+
+2.1 Scalarized objective
+
+Let the per-step system cost be
+
+J_t = L_t + \beta E_t + \gamma \Psi(T_t),
+
+where L_t is exposed inference latency (s), E_t is incremental energy (J), and \Psi(T_t) is a dimensionless thermal-risk potential. Dimensional consistency requires
+
+[\beta] = \mathrm{s/J}, \qquad [\gamma] = \mathrm{s}.
+
+The coefficients are explicit decision preferences, not universal physical constants. The scalarized and constrained formulations are not assumed equivalent. The constrained alternative is
+
+\min_{\pi} \mathbb{E}_{\pi}\!\left[\sum_{t=0}^{H} L_t\right]
+\quad \text{subject to}\quad
+\mathbb{E}_{\pi}\!\left[\sum_{t=0}^{H} E_t\right] \le E_{\max},
+\quad T_t \le T_{\max}\ \forall t.
+
+This treats energy as a resource budget and temperature as a hard safety constraint.
+
+2.2 Index sets and action variables
+
+Let \mathcal K = \{1, 2, \ldots, N\} be the set of candidate KV blocks. For each block k,
+
+x_{k,a}(t) \in \{0,1\}, \qquad a \in \mathcal A = \{R, O, C\},
+
+with actions R (retain), O (offload), C (recompute), and assignment constraint
+
+\sum_{a \in \mathcal A} x_{k,a}(t) = 1.
+
+The action variables represent scheduling decisions, not instantaneous physical completion. Transfer and restoration progress are represented separately.
+
+2.3 HBM capacity constraint
+
+Let m_k be the HBM footprint of block k. Total retained occupancy is
+
+M_R(t) = \sum_{k \in \mathcal K} m_k x_{k,R}(t),
+
+and the capacity constraint is
+
+M_R(t) \le M_{\mathrm{HBM}}.
+
+This couples retention decisions across blocks; per-block optimization is not generally valid under this constraint.
+
+2.4 Symbol table
+
+Symbol Meaning Units
+T_t Reduced-order aggregate temperature K or °C
+T_{\mathrm{amb}} Ambient temperature K or °C
+T_{\max} Thermal safety limit K or °C
+T_{\mathrm{th}}(P) Thermal throttling onset at power P K or °C
+\mathbf h_t KV residency state —
+\mathbf z_t Transfer and restoration progress —
+\mathbf q_t Resource queue state —
+w_t External disturbance —
+a_t Joint scheduling action —
+C_{\mathrm{th}} Effective thermal capacitance J/K
+R_{\mathrm{th}} Effective thermal resistance K/W
+\tau_{\mathrm{th}} Thermal time constant s
+a Discrete thermal retention e^{-\Delta t/\tau_{\mathrm{th}}} —
+b Discrete thermal gain R_{\mathrm{th}}(1-a) K/W
+\Delta t Scheduling interval s
+P_t Aggregate power W
+P_{\mathrm{amb}} Ambient-equilibrium power W
+P_{\mathrm{ss}}^{\max} Steady-state safe power W
+\phi(T,P) Effective throughput fraction —
+\Pi_{\mathrm{peak}} Peak computational throughput FLOP/s
+\Pi_{\mathrm{eff}} Effective throughput FLOP/s
+F_k Computational work for block k FLOP
+c_k^{\mathrm{REC}} Nominal recomputation time s
+L_k^{\mathrm{REC}}(T) Temperature-dependent recomputation time s
+L_k^{\mathrm{OFF}} Offloading latency s
+L_k^{\mathrm{OFF,exposed}} Exposed offloading latency s
+W_k Transfer completion time s
+O_k Available overlap s
+m_k KV block size bytes
+B_{\mathrm{IO}}^{\mathrm{eff}} Effective interconnect bandwidth bytes/s
+\tau_{\mathrm{lat}} Transfer setup latency s
+D_k(T,q) Recomputation–offloading cost difference s
+G=(\mathcal K,\mathcal E) Prefix dependency DAG —
+C(S) Ancestor closure of S —
+f_j Computational work for ancestor j FLOP
+W_{\mathrm{comp}}(S) Closure-aware restoration work FLOP
+\Delta W(k \mid S) Marginal restoration work FLOP
+V_n(s) Bellman value with n steps remaining s
+Q_t Virtual energy-deficit queue J
+E_{\mathrm{budget}} Energy budget per interval J
+\lambda_T Thermal shadow price s/J
+\kappa Throttling sensitivity (illustrative) 1/K
+L_\phi Lipschitz constant of \phi 1/K
+\phi_{\min} Minimum throughput fraction —
+
+---
+
+3. System State and Controlled Dynamics
+
+3.1 State definition
+
+The state vector is
+
+s_t = (T_t, \mathbf h_t, \mathbf z_t, \mathbf q_t),
+
+where T_t \in \mathbb R is aggregate temperature, \mathbf h_t describes residency across storage tiers, \mathbf z_t describes outstanding transfers and partial restorations, and \mathbf q_t represents communication and computational contention. The state must contain sufficient information to predict the next state under the selected action and disturbance; otherwise the Markov representation is incomplete.
+
+3.2 Controlled system representation
+
+Let a_t \in \mathcal A(s_t) be a feasible joint action. The controlled system is
+
+s_{t+1} = F(s_t, a_t, w_t),
+
+where w_t represents external disturbances (workload arrivals, background power variation). A Markov decision process interpretation requires that (s_t, a_t) determine a valid conditional transition law for s_{t+1}. This is assumed rather than established for every production system.
+
+---
+
+4. First-Order Thermal Dynamics and Safety
+
+4.1 Continuous-time model
+
+Consider the lumped thermal system
+
+C_{\mathrm{th}} \frac{dT}{dt} = P(t) - \frac{T(t) - T_{\mathrm{amb}}}{R_{\mathrm{th}}},
+
+with C_{\mathrm{th}} > 0, R_{\mathrm{th}} > 0, aggregate power P(t), and ambient temperature T_{\mathrm{amb}}. Define the thermal time constant
+
+\tau_{\mathrm{th}} = R_{\mathrm{th}} C_{\mathrm{th}}.
+
+The model assumes constant effective parameters and does not capture hotspots, spatially varying HBM and logic temperatures, multiple time constants, cooling hysteresis, fan or liquid-cooling dynamics, or sensor latency.
+
+4.2 Discrete-time recurrence
+
+For a scheduling interval \Delta t > 0 and constant power over each interval, the exact zero-order-hold discretization is
+
+T_{t+1} - T_{\mathrm{amb}} = a(T_t - T_{\mathrm{amb}}) + b(P_t - P_{\mathrm{amb}}),
+
+with
+
+a = e^{-\Delta t / \tau_{\mathrm{th}}}, \qquad b = R_{\mathrm{th}}(1 - a), \qquad 0 < a < 1,\quad b > 0.
+
+The power variable represents aggregate power, not power attributed to an individual block:
+
+P_t = P_{\mathrm{base},t} + \sum_{k \in \mathcal K} P_k(a_{k,t}).
+
+4.3 State-dependent discrete-time control-barrier condition
+
+Lemma 1 (State-dependent thermal safety). Consider the recurrence of §4.2. A power P_t keeps the next state within the safety set T_{t+1} \le T_{\max} if and only if
+
+\boxed{\; P_t \le P_{\mathrm{amb}} + \frac{(T_{\max} - T_{\mathrm{amb}}) - a(T_t - T_{\mathrm{amb}})}{b} \;. \;}
+\tag{1}
+
+Proof. From the recurrence, T_{t+1} \le T_{\max} is equivalent to
+
+a(T_t - T_{\mathrm{amb}}) + b(P_t - P_{\mathrm{amb}}) \le T_{\max} - T_{\mathrm{amb}}.
+
+Since b > 0, solving for P_t gives (1). \square
+
+Interpretation. Equation (1) is the discrete-time control-barrier condition for the scalar thermal recurrence. It is strictly less conservative than the steady-state threshold
+
+P_{\mathrm{ss}}^{\max} = P_{\mathrm{amb}} + \frac{T_{\max} - T_{\mathrm{amb}}}{R_{\mathrm{th}}},
+\tag{2}
+
+which is recovered from (1) only when T_t = T_{\max}. When T_t < T_{\max}, the right-hand side of (1) exceeds P_{\mathrm{ss}}^{\max}, so temporary excursions above the steady-state threshold are permitted while remaining safe. This addresses the interpretation paragraph of v0.2, which acknowledged excursions but did not operationalize them.
+
+Remark (Role of firmware). Production accelerator firmware already enforces T \le T_{\max} by reducing frequency. The lemma's value is therefore scheduler-level: it defines the set of actions that keep the accelerator out of the throttling region, so that \phi(T,P) remains near unity. If firmware is the only thermal safety mechanism, the scheduler's thermal contribution is second-order; the lemma is useful only when the scheduler can act before firmware throttles.
+
+Remark (Endogenous power). When \phi(T,P) reduces effective throughput at elevated temperature, the power P_t associated with a recomputation action depends on T_t. In that case (1) is implicit in the action, and the feasible action set \mathcal A(s_t) is the set of actions whose induced P_t satisfies (1). This is the appropriate abstraction for §9.
+
+4.4 Disturbance and viability assumptions
+
+For the hard constraint T_t \le T_{\max}\ \forall t to hold with random w_t, one of the following must be assumed:
+
+· (Bounded disturbance.) w_t \in [w_{\min}, w_{\max}] with bounded range, and (1) is evaluated at the worst-case realization.
+· (Chance constraint.) \mathbb P(T_t \le T_{\max}) \ge 1 - \epsilon for a specified \epsilon, with (1) tightened by a margin derived from the disturbance distribution.
+
+One-step feasibility does not imply indefinite viability. A viability-kernel assumption is required: there exists a nonempty set \mathcal K_{\mathrm{safe}} \subseteq \{T \le T_{\max}\} such that for every s \in \mathcal K_{\mathrm{safe}} there exists a \in \mathcal A(s) with F(s,a,w) \in \mathcal K_{\mathrm{safe}} for all admissible w. A sufficient feasibility condition is
+
+P_{\mathrm{base}} + \min_{a \in \mathcal A} P_{\mathrm{action}}(a) \le P_{\mathrm{ss}}^{\max} - \delta,
+
+for some margin \delta > 0. Without this, \mathcal A(s) can become empty.
+
+---
+
+5. Thermal Throttling and Restoration Costs
+
+5.1 Effective throughput with power and temperature dependence
+
+Let
+
+\Pi_{\mathrm{eff}}(T, P) = \phi(T, P)\, \Pi_{\mathrm{peak}},
+
+with \phi(T, P) \in [\phi_{\min}, 1] and 0 < \phi_{\min} \le 1. Production throttling is a mix of power capping and thermal slowdown, so \phi depends on both T and P. A hinge form is more realistic than an exponential:
+
+\phi(T, P) =
+\begin{cases}
+1, & T \le T_{\mathrm{th}}(P), \\
+\text{strictly decreasing}, & T > T_{\mathrm{th}}(P), \\
+\phi_{\min}, & T \ge T_{\mathrm{th}}(P) + \Delta T_{\mathrm{th}},
+\end{cases}
+\tag{3}
+
+where T_{\mathrm{th}}(P) is the throttling onset at power P and \Delta T_{\mathrm{th}} is the throttling span. The exponential form \phi(T) = e^{-\kappa(T - T_{\mathrm{amb}})} used in v0.2 throttles at idle and is retained only as an illustrative special case. We state explicitly that \phi(T_{\mathrm{amb}}, P_{\mathrm{base}}) = 1 when T_{\mathrm{amb}} \le T_{\mathrm{th}}(P_{\mathrm{base}}), which holds for typical operating conditions.
+
+5.2 Recomputation cost
+
+Let F_k be the computational work to reconstruct block k. The nominal recomputation time is
+
+c_k^{\mathrm{REC}} = \frac{F_k}{\Pi_{\mathrm{peak}}},
+
+and the temperature- and power-dependent approximation is
+
+L_k^{\mathrm{REC}}(T, P) = \frac{F_k}{\phi(T, P)\, \Pi_{\mathrm{peak}}}.
+\tag{4}
+
+This assumes that effective throughput is representable by one scalar. Actual recomputation time may depend on kernel occupancy, batching, memory access, and concurrent workloads.
+
+5.3 Offloading cost and exposed latency
+
+Let m_k be the KV block size, B_{\mathrm{IO}}^{\mathrm{eff}}(t) the effective interconnect bandwidth, and \tau_{\mathrm{lat}} the transfer setup latency. The isolated write-out and reload time is
+
+L_k^{\mathrm{OFF,isolated}} = \tau_{\mathrm{lat}} + \frac{2 m_k}{B_{\mathrm{IO}}^{\mathrm{eff}}(t)}.
+\tag{5}
+
+The factor of two represents transfer to host and subsequent restoration. With available overlap O_k from concurrent computation, the exposed latency is
+
+L_k^{\mathrm{OFF,exposed}} = \max(0, W_k - O_k),
+\tag{6}
+
+where W_k is the transfer completion time. The exposed form is the operationally relevant quantity; the isolated form is a special case when O_k = 0. In §6, Proposition 1 uses the exposed form and notes the isolated case as a simplification.
+
+---
+
+6. Conditional Thermal Switching Proposition
+
+6.1 Cost difference with explicit temperature dependence
+
+Consider a fixed scheduling context comparing recomputation and offloading for block k at state s_t = (T_t, \mathbf h_t, \mathbf z_t, \mathbf q_t). Define
+
+D_k(T_t, \mathbf q_t) = L_k^{\mathrm{OFF,exposed}}(\mathbf q_t) + \beta\big[E_k^{\mathrm{OFF}} - E_k^{\mathrm{REC}}(T_t)\big] + \gamma\, \Delta\Psi_k(T_t),
+\tag{7}
+
+where
+
+E_k^{\mathrm{REC}}(T_t) = P_{\mathrm{REC}}\, L_k^{\mathrm{REC}}(T_t) = \frac{P_{\mathrm{REC}} F_k}{\phi(T_t, P_{\mathrm{REC}})\, \Pi_{\mathrm{peak}}},
+
+and
+
+\Delta\Psi_k(T_t) = \Psi_k^{\mathrm{OFF}}(T_{t+1}^{\mathrm{OFF}}) - \Psi_k^{\mathrm{REC}}(T_{t+1}^{\mathrm{REC}}).
+
+Evaluation-time convention. There are two consistent choices:
+
+· (Myopic \Psi.) Evaluate \Psi at the current state: \Psi_k^{\mathrm{OFF}}(T_t) = \Psi_k^{\mathrm{REC}}(T_t). Then \Delta\Psi_k = 0, and D_k depends on T_t only through E_k^{\mathrm{REC}}(T_t). The threshold simplifies.
+· (Next-state \Psi.) Evaluate \Psi at the next state, which depends on the action through the thermal transition. Then \Delta\Psi_k \ne 0 in general and D_k depends on the thermal transition. The threshold is implicit.
+
+The paper uses the myopic convention in the propositions below and notes that the next-state convention is the appropriate input to the Bellman recursion of §9. The scalarized costs are
+
+J_k^{\mathrm{REC}}(T_t) = \frac{c_k^{\mathrm{REC}}}{\phi(T_t, P_{\mathrm{REC}})} + \beta E_k^{\mathrm{REC}}(T_t) + \gamma \Psi_k^{\mathrm{REC}}(T_t),
+
+J_k^{\mathrm{OFF}} = L_k^{\mathrm{OFF,exposed}} + \beta E_k^{\mathrm{OFF}} + \gamma \Psi_k^{\mathrm{OFF}}(T_t).
+
+6.2 Proposition 1 (Conditional switching boundary)
+
+Proposition 1. Assume D_k(T_t, \mathbf q_t) > 0 and \phi(T_t, P_{\mathrm{REC}}) > 0. Under the myopic-\Psi convention,
+
+J_k^{\mathrm{REC}}(T_t) < J_k^{\mathrm{OFF}}
+\quad \Longleftrightarrow \quad
+\boxed{\; \phi(T_t, P_{\mathrm{REC}})\, D_k(T_t, \mathbf q_t) > c_k^{\mathrm{REC}} \;. \;}
+\tag{8}
+
+Proof. Subtract the two costs under the myopic convention (\Psi_k^{\mathrm{REC}}(T_t) = \Psi_k^{\mathrm{OFF}}(T_t)):
+
+J_k^{\mathrm{REC}}(T_t) - J_k^{\mathrm{OFF}}
+= \frac{c_k^{\mathrm{REC}}}{\phi(T_t, P_{\mathrm{REC}})} + \beta E_k^{\mathrm{REC}}(T_t) - L_k^{\mathrm{OFF,exposed}} - \beta E_k^{\mathrm{OFF}}
+= \frac{c_k^{\mathrm{REC}}}{\phi(T_t, P_{\mathrm{REC}})} - D_k(T_t, \mathbf q_t).
+
+Thus J_k^{\mathrm{REC}} < J_k^{\mathrm{OFF}} is equivalent to
+
+\frac{c_k^{\mathrm{REC}}}{\phi(T_t, P_{\mathrm{REC}})} < D_k(T_t, \mathbf q_t),
+
+which, since both D_k and \phi are positive, rearranges to (8). \square
+
+Remark (Next-state \Psi). If \Psi is evaluated at T_{t+1}, then \Delta\Psi_k \ne 0 and D_k depends on T_{t+1}^{\mathrm{REC}} and T_{t+1}^{\mathrm{OFF}}, which in turn depend on the action. Condition (8) becomes implicit. The closed form of §11 is not available in this case; the appropriate analysis is the Bellman recursion of §9.
+
+Remark (Isolated offloading). If O_k = 0, then L_k^{\mathrm{OFF,exposed}} = L_k^{\mathrm{OFF,isolated}}. The proposition is unchanged; only the value of D_k changes.
+
+6.3 Operating regimes
+
+Define
+
+r_k(T_t) = \frac{c_k^{\mathrm{REC}}}{D_k(T_t, \mathbf q_t)}.
+\tag{9}
+
+Three regimes follow.
+
+· Regime A: r_k(T_t) \ge 1 for all T_t in the operating domain. Recomputation is never strictly preferred.
+· Regime B: r_k(T_t) \le \phi_{\min} for all T_t. Recomputation is strictly preferred throughout, except possibly at the endpoint.
+· Regime C: \phi_{\min} < r_k(T_t) < 1 for some T_t. A temperature-dependent switching region exists.
+
+Because \phi is non-increasing in T and D_k depends on T through E_k^{\mathrm{REC}}(T), the switching set is generally an interval rather than a point. The unique-T^* claim of v0.2 is valid only in the special case where D_k is approximately constant and \phi is strictly decreasing on the active domain. With the hinge form (3), the switching set is an interval on the plateau T \le T_{\mathrm{th}}(P).
+
+---
+
+7. Thermal Perturbation Bound and Timescale Analysis
+
+7.1 Closing the bound
+
+Assume \phi(T, P) \in [\phi_{\min}, 1] and that \phi is L_\phi-Lipschitz in T over the active domain. Let
+
+\delta T = T_{t+1}^{\mathrm{REC}} - T_{t+1}^{\mathrm{OFF}}.
+
+From the thermal recurrence,
+
+\delta T = b\big(P_{\mathrm{REC}} - P_{\mathrm{OFF}}\big),
+\tag{10}
+
+where b = R_{\mathrm{th}}(1 - a) = R_{\mathrm{th}}(1 - e^{-\Delta t/\tau_{\mathrm{th}}}). Since a \to 1 as \Delta t \to 0, b \approx \Delta t / C_{\mathrm{th}} for small \Delta t / \tau_{\mathrm{th}}.
+
+Proposition 2 (Closed one-step thermal perturbation bound). Let
+
+\Delta c_{\mathrm{next}} = \frac{F_k}{\Pi_{\mathrm{peak}}}\left[\frac{1}{\phi(T_{t+1}^{\mathrm{REC}})} - \frac{1}{\phi(T_{t+1}^{\mathrm{OFF}})}\right].
+
+Then
+
+\boxed{\; |\Delta c_{\mathrm{next}}| \le \frac{F_k\, L_\phi\, b\, |P_{\mathrm{REC}} - P_{\mathrm{OFF}}|}{\Pi_{\mathrm{peak}}\, \phi_{\min}^2} \;. \;}
+\tag{11}
+
+Proof. For positive u, v \in [\phi_{\min}, 1],
+
+\left|\frac{1}{u} - \frac{1}{v}\right| = \frac{|v - u|}{u v} \le \frac{|u - v|}{\phi_{\min}^2}.
+
+Set u = \phi(T_{t+1}^{\mathrm{REC}}) and v = \phi(T_{t+1}^{\mathrm{OFF}}). The Lipschitz condition gives |u - v| \le L_\phi |\delta T|. Substituting \delta T = b |P_{\mathrm{REC}} - P_{\mathrm{OFF}}| from (10) yields (11). \square
+
+7.2 Timescale conclusion
+
+Since b \approx \Delta t / C_{\mathrm{th}}, the bound (11) scales linearly with \Delta t. For a millisecond scheduling interval against second-scale thermal constants,
+
+b \approx \frac{\Delta t}{C_{\mathrm{th}}} \sim 10^{-3} \cdot \frac{1}{C_{\mathrm{th}}} \ \mathrm{K/W},
+
+and the per-block temperature perturbation is negligible. Concretely, if \Delta t = 1\ \mathrm{ms}, \tau_{\mathrm{th}} = 10\ \mathrm{s}, C_{\mathrm{th}} = 10\ \mathrm{J/K}, and |P_{\mathrm{REC}} - P_{\mathrm{OFF}}| = 100\ \mathrm{W}, then b \approx 10^{-4}\ \mathrm{K/W} and \delta T \approx 10^{-2}\ \mathrm{K}. The induced next-step recomputation-cost change is correspondingly small.
+
+Prediction (Test T3). Per-block thermal switching is predicted to be negligible under realistic scheduling intervals. The relevant thermal control variable is the aggregate recompute duty cycle over a window of order \tau_{\mathrm{th}}. A per-block scheduler that reacts to instantaneous T_t will not see a decision-relevant thermal signal; an aggregate controller that prices recompute energy over the thermal time constant will.
+
+7.3 Two-timescale control as the appropriate realization
+
+The timescale conclusion suggests a two-timescale architecture:
+
+· Slow thermal controller (timescale \tau_{\mathrm{th}}): maintains a shadow price \lambda_T \ge 0 on recompute energy (or FLOPs). The shadow price reflects the marginal cost of thermal headroom, measured in seconds-equivalent per joule. It is updated by a rule of the form
+
+\lambda_{T, t+1} = \big[\lambda_{T, t} + \eta_\lambda\, \big(\bar T_t - T_{\mathrm{ref}}\big)\big]^+,
+\tag{12}
+
+where \bar T_t is a windowed average temperature, T_{\mathrm{ref}} is a reference temperature, and \eta_\lambda > 0 is a step size.
+
+· Fast per-block rule (timescale \Delta t): uses the current T_t and the slow shadow price \lambda_T. The effective energy weight on recomputation becomes \beta + \lambda_T, and the effective energy weight on offloading becomes \beta - \lambda_T (or \beta with the offloading energy unchanged, depending on the sign convention). The fast rule is then Proposition 1 with \beta replaced by \beta + \lambda_T.
+
+This decomposition is standard in hierarchical thermal management and is consistent with the timescale analysis above. The slow controller handles aggregate thermal risk; the fast rule handles per-block choice. The thermal contribution, if any, is first-order at the slow timescale and second-order at the fast timescale.
+
+---
+
+8. Dependency-Aware KV Restoration
+
+8.1 Prefix dependency graph and closure
+
+Represent the dependency structure as a directed acyclic graph G = (\mathcal K, \mathcal E). An edge (i, j) \in \mathcal E indicates that restoration of j requires state associated with i. For a requested set S, define the ancestor closure
+
+C(S) = S \cup \mathrm{Anc}(S).
+
+The closure is a union homomorphism:
+
+C(A \cup B) = C(A) \cup C(B),
+\tag{13}
+
+and \mathrm{Anc}(A \cup B) = \mathrm{Anc}(A) \cup \mathrm{Anc}(B). Equation (13) is used in the proof of Proposition 3.
+
+8.2 Closure-aware work as a weighted coverage function
+
+Let f_j > 0 denote the computational work for ancestor j. The closure-aware work is
+
+W_{\mathrm{comp}}(S) = \sum_{j \in C(S)} f_j.
+\tag{14}
+
+This assumes ancestors are shared across reconstruction tasks and counted once. It is a weighted coverage function: each ancestor j has weight f_j and is covered if j \in C(S), i.e., if there exists s \in S with j an ancestor of s or j = s.
+
+Proposition 3 (Monotone submodularity of closure-aware work). The set function W_{\mathrm{comp}} is monotone and submodular:
+
+1. (Monotone.) If A \subseteq B, then W_{\mathrm{comp}}(A) \le W_{\mathrm{comp}}(B).
+2. (Submodular.) For all A \subseteq B and x \notin B,
+
+W_{\mathrm{comp}}(A \cup \{x\}) - W_{\mathrm{comp}}(A) \ge W_{\mathrm{comp}}(B \cup \{x\}) - W_{\mathrm{comp}}(B).
+\tag{15}
+
+Proof. Monotonicity: A \subseteq B \Rightarrow C(A) \subseteq C(B) \Rightarrow W_{\mathrm{comp}}(A) \le W_{\mathrm{comp}}(B) since f_j > 0.
+
+Submodularity: the marginal contribution of x to a set S is
+
+W_{\mathrm{comp}}(S \cup \{x\}) - W_{\mathrm{comp}}(S) = \sum_{j \in C(\{x\}) \setminus C(S)} f_j.
+
+Since A \subseteq B \Rightarrow C(A) \subseteq C(B), the set difference C(\{x\}) \setminus C(B) is a subset of C(\{x\}) \setminus C(A). Because f_j > 0, the sum over the larger set is at least as large, giving (15). \square
+
+Corollary (Greedy guarantee). For monotone submodular maximization subject to a cardinality constraint, the greedy algorithm achieves a (1 - 1/e)-approximation of the optimum. For submodular minimization with no constraint, polynomial-time algorithms exist. The closure-aware work is therefore tractable in the same sense as weighted coverage.
+
+8.3 Marginal restoration cost
+
+The marginal restoration work is
+
+\Delta W(k \mid S) = W_{\mathrm{comp}}(S \cup \{k\}) - W_{\mathrm{comp}}(S).
+\tag{16}
+
+The marginal cost depends on the existing restoration set; in general, \Delta W(k \mid S_1) \ne \Delta W(k \mid S_2). A fixed independent cost per block misrepresents the joint restoration cost when ancestor closures overlap. Proposition 3 quantifies this: W_{\mathrm{comp}}(A \cup B) \le W_{\mathrm{comp}}(A) + W_{\mathrm{comp}}(B), with strict inequality when the closures share positive-weight ancestors.
+
+8.4 Mixed resident/load/recompute ancestor cost
+
+Equation (14) charges every ancestor as recomputed, which is inconsistent with the retention and offloading actions of §2. A more accurate formulation accounts for each ancestor's storage tier. For each ancestor j \in C(S), let h_j \in \{\mathrm{resident}, \mathrm{offloaded}, \mathrm{absent}\} denote its current tier. The minimum cost to make j available is
+
+c_j(h_j, T) =
+\begin{cases}
+0, & h_j = \mathrm{resident}, \\[2pt]
+\min\!\big(L_j^{\mathrm{OFF,exposed}},\ L_j^{\mathrm{REC}}(T)\big), & h_j = \mathrm{offloaded}, \\[2pt]
+L_j^{\mathrm{REC}}(T), & h_j = \mathrm{absent}.
+\end{cases}
+\tag{17}
+
+The mixed closure-aware cost is
+
+W_{\mathrm{comp}}^{\mathrm{mixed}}(S; \mathbf h, T) = \sum_{j \in C(S)} c_j(h_j, T).
+\tag{18}
+
+This couples the dependency graph to the HBM capacity constraint: residency decisions (h_j = \mathrm{resident}) consume HBM (§2.3) but reduce restoration cost. For fixed (\mathbf h, T), equation (18) is a weighted coverage function with weights c_j(h_j, T), so Proposition 3 applies to fixed state. The joint optimization over (\mathbf h, a) is the appropriate subject of §9.
+
+8.5 Illustrative example
+
+Consider 1 \to 2, 1 \to 3, with f_1 = M, f_2 = f_3 = \epsilon, M \gg \epsilon > 0. For S = \{2, 3\},
+
+W_{\mathrm{comp}}(\{2, 3\}) = M + 2\epsilon.
+
+An independent additive estimate gives 2M + 2\epsilon, overestimating by M. Under (18), if block 1 is resident, c_1 = 0 and the mixed cost is 2\epsilon (plus the costs of 2 and 3 if offloaded or absent); if block 1 is offloaded, c_1 = \min(L_1^{\mathrm{OFF,exposed}}, L_1^{\mathrm{REC}}(T)); if absent, c_1 = L_1^{\mathrm{REC}}(T). The example shows that independent additive estimates can have arbitrarily large relative error as M/\epsilon increases, and that the mixed formulation couples restoration cost to residency and thermal state.
+
+---
+
+9. Finite-Horizon Dynamic Optimization
+
+9.1 Bellman recursion
+
+Let V_0(s) = 0. For a horizon of n remaining intervals,
+
+V_n(s) = \min_{a \in \mathcal A(s)} \left[ c(s, a) + \mathbb{E}\big[V_{n-1}(F(s, a, w)) \mid s, a\big] \right],
+\tag{19}
+
+where
+
+c(s, a) = L(s, a) + \beta E(s, a) + \gamma \Psi(T).
+
+The feasible action set \mathcal A(s) incorporates HBM capacity (§2.3), available communication bandwidth, available compute, dependency constraints (§8), and thermal safety (§4.3). The recursion represents the distinction between myopic cost minimization and horizon-aware decision-making. It does not establish computational tractability; binary decisions, resource coupling, and non-additive dependency costs can make (19) difficult.
+
+9.2 Hard thermal safety
+
+The policy must satisfy
+
+T_t \le T_{\max} \qquad \forall t \in \{0, \ldots, H\},
+\tag{20}
+
+almost surely under the disturbance model, or with probability at least 1 - \epsilon under a chance constraint. A finite thermal penalty cannot replace (20): a sufficiently large latency or energy benefit could make a violating action appear preferable in the scalarized objective. The constraint is represented through feasible-action restrictions derived from (1), with the viability and bounded-disturbance assumptions of §4.4.
+
+9.3 Myopic versus horizon-aware
+
+The Bellman recursion (19) differs from myopic minimization in three respects:
+
+· It evaluates \Psi at the next state, not only the current state.
+· It accounts for the effect of the current action on future thermal state through F.
+· It accounts for dependency coupling through the mixed cost (18).
+
+The propositions of §6 and §7 are local properties of the myopic comparison. They do not characterize the optimal sequence of actions. The Bellman formulation is the appropriate framework for the horizon-aware problem.
+
+---
+
+10. Online Energy-Budget Control
+
+10.1 Virtual energy queue
+
+For a long-running system, define the virtual energy-deficit queue
+
+Q_{t+1} = \max\!\big(0,\ Q_t + E_t - E_{\mathrm{budget}}\big),
+\tag{21}
+
+where E_{\mathrm{budget}} is the permitted energy expenditure per interval. A drift-plus-penalty rule considers
+
+V L_t + Q_t E_t,
+\tag{22}
+
+where V > 0 controls the relative emphasis on latency.
+
+10.2 Units and stability assumptions
+
+The queue Q_t has units of energy (J) if it is an energy deficit; E_t has units of energy (J). The product Q_t E_t therefore has units of \mathrm{J}^2. For dimensional consistency of (22), V must have units of \mathrm{J}^2/\mathrm{s} when the penalty is latency (s), or \mathrm{J} when the penalty is energy (J). This is stated explicitly to avoid the dimensional ambiguity of v0.2.
+
+Classical Lyapunov guarantees cannot be imported automatically. A rigorous result requires:
+
+· Bounded costs and energy increments.
+· Feasibility of the long-term energy constraint (existence of a stabilizing policy).
+· Sufficient constraint slack.
+· Appropriate stochastic workload conditions.
+· Accuracy of the state and action models.
+
+Binary scheduling decisions and non-additive dependency costs further complicate direct convex-duality arguments. The virtual-queue formulation is a possible extension, not an established regret or optimality guarantee.
+
+---
+
+11. Switching-Region Identifiability
+
+11.1 Illustrative hinge throttling function
+
+For analytical illustration, assume
+
+\phi(T) =
+\begin{cases}
+1, & T \le T_{\mathrm{th}}, \\
+e^{-\kappa(T - T_{\mathrm{th}})}, & T > T_{\mathrm{th}},
+\end{cases}
+\tag{23}
+
+with \kappa > 0 and T_{\mathrm{th}} a throttling onset. We state \phi(T_{\mathrm{amb}}) = 1 explicitly, which holds when T_{\mathrm{amb}} \le T_{\mathrm{th}}. This is a mathematical example, not an experimentally established GPU throttling law.
+
+11.2 Interior switching under constant D_k
+
+If D_k is approximately constant (e.g., when L_k^{\mathrm{OFF,exposed}} dominates the energy terms), Proposition 1 gives \phi(T_k^*) = c_k^{\mathrm{REC}}/D_k. Under (23), an interior switching temperature exists if and only if
+
+\boxed{\; 1 < \frac{D_k}{c_k^{\mathrm{REC}}} < e^{\kappa(T_{\max} - T_{\mathrm{th}})} \;. \;}
+\tag{24}
+
+When (24) holds,
+
+T_k^* = T_{\mathrm{th}} + \frac{1}{\kappa} \ln\!\left(\frac{D_k}{c_k^{\mathrm{REC}}}\right),
+\tag{25}
+
+and the preference is REC below T_k^* and OFF above T_k^*. If D_k \le c_k^{\mathrm{REC}}, then \phi(T) D_k \le D_k \le c_k^{\mathrm{REC}} for all T, and OFF is preferred throughout. If D_k \ge c_k^{\mathrm{REC}} e^{\kappa(T_{\max} - T_{\mathrm{th}})}, then REC is preferred throughout the operating range.
+
+11.3 Interior switching with temperature-dependent D_k
+
+When D_k depends on T through E_k^{\mathrm{REC}}(T), the switching temperature solves the implicit equation
+
+\phi(T)\, D_k(T) = c_k^{\mathrm{REC}}.
+\tag{26}
+
+No closed form is available in general. The switching set is generally an interval, and on the plateau T \le T_{\mathrm{th}} of (23) it can be an interval of positive length. The closed form (25) is valid only in the special case where D_k is approximately constant on the active domain. This is stated explicitly to avoid the v0.2 overclaim.
+
+11.4 Empirical identifiability
+
+Mathematical interiority does not imply empirical identifiability. Identification requires sufficient observations to distinguish the relevant parameters, including uncertainty in R_{\mathrm{th}}, C_{\mathrm{th}}, \kappa, \Pi_{\mathrm{eff}}, L_k^{\mathrm{OFF,exposed}}, and \Delta E. If uncertainty intervals cover both sides of the proposed switching boundary, the threshold may be mathematically defined but practically unidentifiable. The empirical protocol of §13 is designed to detect this.
+
+---
+
+12. Two-Timescale Architecture
+
+12.1 Decomposition
+
+The timescale analysis of §7 suggests the following architecture.
+
+· Slow thermal controller (timescale \tau_{\mathrm{th}}): maintains a shadow price \lambda_T \ge 0 on recompute energy, updated by (12). The shadow price reflects the marginal cost of thermal headroom.
+· Fast per-block rule (timescale \Delta t): uses T_t and \lambda_T. The effective energy weight on recomputation is \beta + \lambda_T; the effective energy weight on offloading is \beta (or \beta - \lambda_T if offloading is credited for reducing recompute load). The fast rule is Proposition 1 with the modified weight.
+
+12.2 Interpretive consequence
+
+Under this architecture, the per-block thermal signal is second-order: the fast rule sees T_t but T_t changes little within \Delta t. The first-order thermal control is the slow shadow price \lambda_T, which encodes aggregate thermal risk over \tau_{\mathrm{th}}. This is consistent with the negative T3 prediction: if the fast rule's thermal signal is negligible, the thermal contribution is in the slow controller.
+
+12.3 Relationship to v0.2
+
+The v0.2 framework treated the per-block decision as the locus of thermal coupling. The v0.3 analysis moves the thermal coupling to the aggregate duty-cycle level: the per-block decision inherits a shadow price from the slow controller rather than responding directly to instantaneous temperature. The v0.2 formulation is recovered as a special case when \tau_{\mathrm{th}} \approx \Delta t, which is not typical.
+
+---
+
+13. Falsification and Validation Protocol
+
+The protocol permits negative results and is designed to test the predictions of §7 and §11.
+
+13.1 Test T1: Mathematical consistency
+
+Verify dimensional consistency of all objective terms; positivity and boundedness of thermal parameters; correctness of state transitions; feasibility of action constraints; validity of dependency closures. Failure indicates a modelling defect.
+
+13.2 Test T2: I/O overlap sensitivity
+
+Evaluate whether the switching region persists when offloading overlaps with useful computation. Compare L^{\mathrm{OFF,isolated}} against L^{\mathrm{OFF,exposed}}. If realistic overlap removes the switching region, the proposed mechanism has limited relevance. This is an existential test for the thermal contribution.
+
+13.3 Test T3: Thermal identifiability and timescale prediction
+
+Estimate \Delta T_k = T_{t+1}^{\mathrm{REC}} - T_{t+1}^{\mathrm{OFF}} under matched workloads. Prediction: \Delta T_k is negligible (order \Delta t/C_{\mathrm{th}} \cdot |\Delta P|) at millisecond scheduling intervals. If confirmed, the per-block thermal signal is not decision-relevant, and the thermal contribution is at the aggregate duty-cycle level. This negative prediction is stated before empirical work.
+
+13.4 Test T4: Scheduling comparison
+
+Compare four policies: memory-only, latency-aware, latency-and-energy-aware, and thermal-state-aware (two-timescale). All operate under equivalent hardware, workload, admission, memory, and service-level constraints. Measurements include L_{\mathrm{p50}}, L_{\mathrm{p95}}, L_{\mathrm{p99}}, E_{\mathrm{system}}, T_{\mathrm{peak}}, and throughput. Separate logical KV bytes, physical transfer volume, total HBM traffic, compute energy, transfer energy, and total system energy.
+
+13.5 Null hypothesis
+
+Define
+
+H_0: \Delta J_{\mathrm{thermal}} \approx 0
+\quad \text{against} \quad
+H_1: \Delta J_{\mathrm{thermal}} \ne 0.
+
+A statistically detectable thermal effect is not sufficient for practical usefulness; an improvement in a specified operational metric without violating the same safety constraints is also required. If the thermal contribution is negligible under realistic conditions, the thermal component should be rejected or restricted to the aggregate-duty-cycle regime. A negative result is scientifically meaningful.
+
+---
+
+14. Limitations
+
+1. The scalar thermal model does not capture spatially distributed temperatures, hotspots, or multiple time constants.
+2. The throttling function \phi(T, P) requires hardware-specific identification; the hinge form (23) is illustrative.
+3. The exposed-latency model (6) is simplified and does not fully represent asynchronous execution or concurrent DMA.
+4. The KV dependency graph is an abstraction; real reconstruction requirements depend on architecture, intermediate states, batching, and implementation.
+5. The Bellman formulation (19) does not establish computational efficiency; the mixed cost (18) couples residency to dependency cost in ways that may be difficult to optimize.
+6. The energy and thermal coefficients in (1) require calibration or a constrained-optimization interpretation.
+7. The viability and bounded-disturbance assumptions of §4.4 are necessary for almost-sure safety; they are stated but not verified for any specific hardware.
+8. The two-timescale architecture of §12 is proposed, not proven optimal; the shadow-price update (12) is a heuristic.
+9. The negative T3 prediction is stated before empirical testing; if it is refuted, the per-block formulation of §6 must be revisited.
+
+These limitations define the boundary of the current theoretical contribution.
+
+---
+
+15. Novelty Boundary and Related Work
+
+TM-KV operates within a landscape that includes KV-cache swapping and recomputation, I/O-aware partial KV reconstruction, thermal-aware LLM inference scheduling, resource-aware state restoration, and dynamic memory management under concurrent inference. The framework does not claim novelty for thermal-aware scheduling, recomputation-versus-offloading decisions, or joint compute and communication management.
+
+Its potential contribution is narrower:
+
+· A state-dependent discrete-time control-barrier condition for thermal safety, coupled to the KV restoration action set.
+· A conditional switching characterization with explicit temperature-dependent D_k(T, q) and a switching threshold \phi(T) D_k(T, q) > c_k^{\mathrm{REC}}.
+· A closed one-step perturbation bound that, together with the timescale analysis, predicts per-block thermal switching to be negligible and identifies aggregate duty cycle as the relevant variable.
+· A mixed resident/load/recompute ancestor cost that couples the dependency graph to HBM capacity and thermal state, with monotone submodularity for fixed state.
+
+Whether this formulation constitutes a distinct contribution relative to existing work remains unresolved. A complete novelty assessment requires systematic comparison of primary publications, their assumptions, action spaces, thermal models, and objectives. No priority claim is made.
+
+---
+
+16. Conclusion
+
+TM-KV v0.3 establishes a preliminary mathematical framework for investigating the coupling between KV-cache restoration, resource contention, and accelerator thermal dynamics. The analysis provides:
+
+· A state-dependent discrete-time control-barrier condition for thermal safety.
+· A conditional switching proposition with explicit temperature-dependent D_k(T, q) and threshold (8).
+· A closed one-step perturbation bound (11) and the timescale conclusion that per-block thermal switching is predicted to be negligible.
+· A two-timescale architecture (§12) in which a slow thermal controller sets a shadow price on recompute energy and a fast per-block rule uses it.
+· A monotone submodular closure-aware restoration work with mixed resident/load/recompute ancestor cost, coupling dependency to HBM capacity and thermal state.
+· A finite-horizon Bellman formulation.
+· An explicit falsification protocol with a negative prediction for Test T3.
+
+The central proposition is deliberately limited: temperature can change the relative scalarized cost of recomputation and offloading under specified assumptions, and the change is first-order at the aggregate duty-cycle timescale and second-order at the per-block timescale. The framework does not establish that thermal-aware scheduling is globally optimal or practically beneficial.
+
+The next research stage must determine whether the aggregate-duty-cycle shadow price \lambda_T yields a measurable improvement over memory-only or latency-aware scheduling under equivalent constraints. A negative result would be scientifically meaningful. If the thermal contribution is negligible, TM-KV should be narrowed to the aggregate-duty-cycle regime or retired, rather than maintained through increasingly elaborate per-block assumptions.
+
+The objective is not to demonstrate that thermal coupling must matter, but to determine precisely when it matters, when it does not, and what evidence is required to distinguish the two cases.
+
+---
+
+Research Status
+
+TM-KV v0.3 — Theoretical Mathematical Foundations, Revised
+
+· Mathematical status: Preliminary propositions established under explicit assumptions. All equations checked for dimensional consistency and set-brace correctness. Lemma 1 replaced by state-dependent control-barrier condition. Proposition 2 closed with b and \Delta P. Proposition 3 strengthened to monotone submodularity. Mixed resident/load/recompute ancestor cost introduced. Evaluation-time convention for \Psi stated.
+· Physical status: Reduced-order modelling assumptions, not experimentally validated. Hinge throttling form is illustrative.
+· Algorithmic status: Finite-horizon formulation proposed; efficient implementation unresolved. Two-timescale architecture proposed, not proven optimal.
+· Prediction status: Negative T3 prediction stated before empirical work. Per-block thermal switching predicted to be negligible; aggregate duty cycle identified as the relevant variable.
+· Novelty status: Unestablished. Narrow contribution identified; no priority claim.
+· Empirical status: No hardware validation claimed.
+· Review status: Open for adversarial mathematical and systems-architecture review.
+
+Appendices to TM-KV v0.3
+
+Thermally Constrained KV-State Restoration: A Discrete-Time Control Formulation with Timescale Analysis
+
+Author: Ouadi Maakoul and SI TEAM
+
+Status: Appendices to Theoretical Research Draft v0.3
+
+Date: 18 December 2026
+
+---
+
+Appendix A. Detailed Proofs
+
+This appendix restates and expands the proofs of the main-text propositions. Equation numbers without a letter prefix refer to the main text; equations with an appendix letter prefix are new.
+
+A.1 Proof of Lemma 1 (State-dependent control-barrier condition)
+
+Statement (restated). Consider the recurrence
+
+T_{t+1} - T_{\mathrm{amb}} = a(T_t - T_{\mathrm{amb}}) + b(P_t - P_{\mathrm{amb}}), \qquad a \in (0,1),\ b > 0.
+
+Then T_{t+1} \le T_{\max} if and only if
+
+P_t \le P_{\mathrm{amb}} + \frac{(T_{\max} - T_{\mathrm{amb}}) - a(T_t - T_{\mathrm{amb}})}{b}. \tag{A.1}
+
+Proof.
+
+Necessity. Suppose T_{t+1} \le T_{\max}. From the recurrence,
+
+a(T_t - T_{\mathrm{amb}}) + b(P_t - P_{\mathrm{amb}}) \le T_{\max} - T_{\mathrm{amb}}.
+
+Subtracting a(T_t - T_{\mathrm{amb}}) and dividing by b > 0,
+
+P_t - P_{\mathrm{amb}} \le \frac{(T_{\max} - T_{\mathrm{amb}}) - a(T_t - T_{\mathrm{amb}})}{b},
+
+which yields (A.1).
+
+Sufficiency. Suppose (A.1) holds. Multiplying by b > 0 and adding a(T_t - T_{\mathrm{amb}}) to both sides,
+
+a(T_t - T_{\mathrm{amb}}) + b(P_t - P_{\mathrm{amb}}) \le T_{\max} - T_{\mathrm{amb}}.
+
+By the recurrence, the left-hand side equals T_{t+1} - T_{\mathrm{amb}}, so T_{t+1} \le T_{\max}. \square
+
+Remark A.1 (Relation to the steady-state threshold). The steady-state threshold P_{\mathrm{ss}}^{\max} of (2) is recovered from (A.1) by setting T_t = T_{\max}:
+
+P_t \le P_{\mathrm{amb}} + \frac{(T_{\max} - T_{\mathrm{amb}}) - a(T_{\max} - T_{\mathrm{amb}})}{b} = P_{\mathrm{amb}} + \frac{(1-a)(T_{\max} - T_{\mathrm{amb}})}{b}.
+
+Since b = R_{\mathrm{th}}(1-a), this simplifies to P_{\mathrm{amb}} + (T_{\max} - T_{\mathrm{amb}})/R_{\mathrm{th}}, which is (2). Thus (A.1) is strictly less conservative than (2) whenever T_t < T_{\max}.
+
+Remark A.2 (Endogenous power). When \phi(T,P) enters the action-induced power, (A.1) is implicit in the action. Formally, the feasible action set is
+
+\mathcal A(s_t) = \Big\{ a \in \{R, O, C\}^N : M_R(s_t, a) \le M_{\mathrm{HBM}},\ \ P(s_t, a) \le P_{\max}(T_t) \Big\},
+
+where P_{\max}(T_t) denotes the right-hand side of (A.1). This is the definition used in §9.
+
+A.2 Proof of Proposition 1 (Conditional switching boundary)
+
+Statement (restated). Under the myopic-\Psi convention and the assumptions D_k(T_t, \mathbf q_t) > 0 and \phi(T_t, P_{\mathrm{REC}}) > 0,
+
+J_k^{\mathrm{REC}}(T_t) < J_k^{\mathrm{OFF}} \quad \Longleftrightarrow \quad \phi(T_t, P_{\mathrm{REC}})\, D_k(T_t, \mathbf q_t) > c_k^{\mathrm{REC}}. \tag{A.2}
+
+Proof.
+
+Under the myopic convention, \Psi_k^{\mathrm{REC}}(T_t) = \Psi_k^{\mathrm{OFF}}(T_t). Therefore
+
+\begin{aligned}
+J_k^{\mathrm{REC}}(T_t) - J_k^{\mathrm{OFF}}
+&= \left[\frac{c_k^{\mathrm{REC}}}{\phi(T_t, P_{\mathrm{REC}})} + \beta E_k^{\mathrm{REC}}(T_t) + \gamma \Psi_k(T_t)\right] \\
+&\quad - \left[L_k^{\mathrm{OFF,exposed}} + \beta E_k^{\mathrm{OFF}} + \gamma \Psi_k(T_t)\right] \\
+&= \frac{c_k^{\mathrm{REC}}}{\phi(T_t, P_{\mathrm{REC}})} + \beta \big[E_k^{\mathrm{REC}}(T_t) - E_k^{\mathrm{OFF}}\big] - L_k^{\mathrm{OFF,exposed}}.
+\end{aligned}
+
+By definition (7), D_k(T_t, \mathbf q_t) = L_k^{\mathrm{OFF,exposed}} + \beta[E_k^{\mathrm{OFF}} - E_k^{\mathrm{REC}}(T_t)] (with \Delta\Psi_k = 0). Hence
+
+J_k^{\mathrm{REC}}(T_t) - J_k^{\mathrm{OFF}} = \frac{c_k^{\mathrm{REC}}}{\phi(T_t, P_{\mathrm{REC}})} - D_k(T_t, \mathbf q_t).
+
+Therefore J_k^{\mathrm{REC}} < J_k^{\mathrm{OFF}} iff
+
+\frac{c_k^{\mathrm{REC}}}{\phi(T_t, P_{\mathrm{REC}})} < D_k(T_t, \mathbf q_t).
+
+Since D_k > 0 and \phi > 0, multiplying by \phi D_k > 0 gives c_k^{\mathrm{REC}} < \phi D_k, which is (A.2). \square
+
+Remark A.3 (Next-state \Psi). If \Psi is evaluated at T_{t+1}, then \Delta\Psi_k \ne 0 and the difference becomes
+
+J_k^{\mathrm{REC}}(T_t) - J_k^{\mathrm{OFF}} = \frac{c_k^{\mathrm{REC}}}{\phi(T_t, P_{\mathrm{REC}})} - \tilde D_k(T_t, \mathbf q_t, T_{t+1}^{\mathrm{REC}}, T_{t+1}^{\mathrm{OFF}}),
+
+where \tilde D_k absorbs the next-state thermal-risk difference. Condition (A.2) becomes implicit because T_{t+1}^{\mathrm{REC}} and T_{t+1}^{\mathrm{OFF}} depend on the action. The correct analysis in this case is the Bellman recursion (19).
+
+A.3 Proof of Proposition 2 (Closed one-step perturbation bound)
+
+Statement (restated). Under the assumptions of §7.1,
+
+|\Delta c_{\mathrm{next}}| \le \frac{F_k\, L_\phi\, b\, |P_{\mathrm{REC}} - P_{\mathrm{OFF}}|}{\Pi_{\mathrm{peak}}\, \phi_{\min}^2}. \tag{A.3}
+
+Proof.
+
+Step 1 (thermal perturbation). From the recurrence (4.2) applied to the two actions,
+
+T_{t+1}^{\mathrm{REC}} - T_{t+1}^{\mathrm{OFF}} = b\big(P_{\mathrm{REC}} - P_{\mathrm{OFF}}\big),
+
+so \delta T = b(P_{\mathrm{REC}} - P_{\mathrm{OFF}}).
+
+Step 2 (reciprocal difference). For u, v \in [\phi_{\min}, 1] with u, v > 0,
+
+\left|\frac{1}{u} - \frac{1}{v}\right| = \frac{|v - u|}{u v}.
+
+Since u v \ge \phi_{\min}^2,
+
+\left|\frac{1}{u} - \frac{1}{v}\right| \le \frac{|u - v|}{\phi_{\min}^2}.
+
+Step 3 (Lipschitz). Set u = \phi(T_{t+1}^{\mathrm{REC}}, P_{\mathrm{REC}}) and v = \phi(T_{t+1}^{\mathrm{OFF}}, P_{\mathrm{REC}}). The Lipschitz condition gives |u - v| \le L_\phi |T_{t+1}^{\mathrm{REC}} - T_{t+1}^{\mathrm{OFF}}| = L_\phi |\delta T|.
+
+Step 4 (combine). Substituting Steps 1–3 into the definition \Delta c_{\mathrm{next}} = (F_k/\Pi_{\mathrm{peak}})[1/u - 1/v] yields
+
+|\Delta c_{\mathrm{next}}| \le \frac{F_k}{\Pi_{\mathrm{peak}}} \cdot \frac{L_\phi |\delta T|}{\phi_{\min}^2} = \frac{F_k L_\phi b |P_{\mathrm{REC}} - P_{\mathrm{OFF}}|}{\Pi_{\mathrm{peak}}\, \phi_{\min}^2}. \quad \square
+
+Remark A.4 (Small-\Delta t approximation). For \Delta t \ll \tau_{\mathrm{th}}, a = e^{-\Delta t/\tau_{\mathrm{th}}} \approx 1 - \Delta t/\tau_{\mathrm{th}}, so b = R_{\mathrm{th}}(1-a) \approx R_{\mathrm{th}} \Delta t / \tau_{\mathrm{th}} = \Delta t / C_{\mathrm{th}}. Therefore (A.3) scales as
+
+|\Delta c_{\mathrm{next}}| \lesssim \frac{F_k L_\phi |P_{\mathrm{REC}} - P_{\mathrm{OFF}}|}{\Pi_{\mathrm{peak}}\, \phi_{\min}^2} \cdot \frac{\Delta t}{C_{\mathrm{th}}},
+
+which is linear in \Delta t. This is the basis of the timescale conclusion of §7.2.
+
+A.4 Proof of Proposition 3 (Monotone submodularity of closure-aware work)
+
+Statement (restated). The set function W_{\mathrm{comp}}(S) = \sum_{j \in C(S)} f_j, with f_j > 0, is monotone and submodular on 2^{\mathcal K}.
+
+Proof.
+
+Monotonicity. Let A \subseteq B \subseteq \mathcal K. Since \mathrm{Anc} is monotone (A \subseteq B \Rightarrow \mathrm{Anc}(A) \subseteq \mathrm{Anc}(B)), we have C(A) = A \cup \mathrm{Anc}(A) \subseteq B \cup \mathrm{Anc}(B) = C(B). Hence
+
+W_{\mathrm{comp}}(A) = \sum_{j \in C(A)} f_j \le \sum_{j \in C(B)} f_j = W_{\mathrm{comp}}(B),
+
+since f_j > 0.
+
+Submodularity. Let A \subseteq B \subseteq \mathcal K and x \in \mathcal K \setminus B. The marginal contribution of x to a set S is
+
+W_{\mathrm{comp}}(S \cup \{x\}) - W_{\mathrm{comp}}(S) = \sum_{j \in C(S \cup \{x\}) \setminus C(S)} f_j.
+
+Using C(S \cup \{x\}) = C(S) \cup C(\{x\}), which follows from (13), we get
+
+C(S \cup \{x\}) \setminus C(S) = C(\{x\}) \setminus C(S).
+
+Since A \subseteq B \Rightarrow C(A) \subseteq C(B), we have C(\{x\}) \setminus C(B) \subseteq C(\{x\}) \setminus C(A). Therefore
+
+\sum_{j \in C(\{x\}) \setminus C(B)} f_j \le \sum_{j \in C(\{x\}) \setminus C(A)} f_j,
+
+because f_j > 0. This is the submodularity inequality
+
+W_{\mathrm{comp}}(B \cup \{x\}) - W_{\mathrm{comp}}(B) \le W_{\mathrm{comp}}(A \cup \{x\}) - W_{\mathrm{comp}}(A). \quad \square
+
+Remark A.5 (Weighted coverage interpretation). W_{\mathrm{comp}} is a weighted coverage function: each ancestor j with weight f_j is "covered" by S if j \in C(S). Weighted coverage functions with non-negative weights are a canonical class of monotone submodular functions. The submodularity proof above is the standard coverage-function argument specialized to the ancestor-closure structure.
+
+A.5 Corollary (Greedy guarantee) — cited result
+
+Statement. For monotone submodular W_{\mathrm{comp}} and a cardinality constraint |S| \le L, the greedy algorithm that repeatedly adds the element of maximum marginal gain achieves W_{\mathrm{comp}}(S_{\text{greedy}}) \ge (1 - 1/e)\, W_{\mathrm{comp}}(S^*) in expectation over the randomized variant, or deterministically for the standard greedy with the (1 - 1/e) constant.
+
+Status. This is the classical Nemhauser–Wolsey–Fisher (1978) result. We cite it rather than reprove it. The corollary applies to W_{\mathrm{comp}} for fixed resident state \mathbf h and temperature T. When \mathbf h is also a decision variable, the joint problem is not covered by the classical guarantee, as noted in Remark A.7.
+
+A.6 Proof of mixed ancestor cost monotonicity (for fixed state)
+
+Statement. For fixed (\mathbf h, T), define
+
+W_{\mathrm{comp}}^{\mathrm{mixed}}(S; \mathbf h, T) = \sum_{j \in C(S)} c_j(h_j, T),
+
+where c_j(h_j, T) \ge 0 is given by (17). Then W_{\mathrm{comp}}^{\mathrm{mixed}}(\cdot; \mathbf h, T) is monotone and submodular on 2^{\mathcal K}.
+
+Proof. The proof is identical to A.4 with f_j replaced by c_j(h_j, T). The only requirement is c_j(h_j, T) \ge 0, which holds by (17): each branch is either 0 or a non-negative latency. \square
+
+Remark A.6 (Non-negative weights). The three branches of (17) are non-negative by construction: 0 \ge 0, and both L_j^{\mathrm{OFF,exposed}} and L_j^{\mathrm{REC}}(T) are non-negative times. Hence the monotonicity and submodularity arguments apply without modification.
+
+A.7 Remark on the joint (\mathbf h, a) problem
+
+Remark A.7 (Submodularity does not extend to the joint problem). When \mathbf h is a decision variable, W_{\mathrm{comp}}^{\mathrm{mixed}}(S; \mathbf h, T) is a function of two coupled decisions: which blocks to request (S) and which ancestors to keep resident (\mathbf h). The residency decision affects c_j(h_j, T) through (17), and the capacity constraint M_R \le M_{\mathrm{HBM}} couples residency across blocks. The joint problem is not a weighted coverage function in a single decision variable, and the classical greedy guarantee does not apply directly. This is the source of the "difficulty" noted in §9.1. A rigorous analysis of the joint problem would require either a relaxation (e.g., fractional residency) or a specialized algorithm; both are outside the scope of v0.3.
+
+---
+
+Appendix B. Zero-Order-Hold Discretization Derivation
+
+B.1 Continuous-time model
+
+The lumped thermal system is
+
+C_{\mathrm{th}} \frac{dT}{dt} = P(t) - \frac{T(t) - T_{\mathrm{amb}}}{R_{\mathrm{th}}}. \tag{B.1}
+
+Equivalently,
+
+\frac{dT}{dt} = -\frac{1}{\tau_{\mathrm{th}}}(T - T_{\mathrm{amb}}) + \frac{1}{C_{\mathrm{th}}} P(t), \tag{B.2}
+
+where \tau_{\mathrm{th}} = R_{\mathrm{th}} C_{\mathrm{th}}.
+
+B.2 Solution over one interval
+
+Assume P(t) = P_t is constant on [t \Delta t, (t+1)\Delta t]. Define u(s) = T(t\Delta t + s) - T_{\mathrm{amb}} for s \in [0, \Delta t]. Then
+
+\frac{du}{ds} = -\frac{1}{\tau_{\mathrm{th}}} u(s) + \frac{1}{C_{\mathrm{th}}} P_t, \qquad u(0) = T_t - T_{\mathrm{amb}}.
+
+The solution is
+
+u(s) = e^{-s/\tau_{\mathrm{th}}} u(0) + \frac{P_t}{C_{\mathrm{th}}} \int_0^s e^{-(s-\xi)/\tau_{\mathrm{th}}}\, d\xi.
+
+Evaluating the integral,
+
+\int_0^s e^{-(s-\xi)/\tau_{\mathrm{th}}}\, d\xi = \tau_{\mathrm{th}}\big(1 - e^{-s/\tau_{\mathrm{th}}}\big).
+
+Therefore
+
+u(s) = e^{-s/\tau_{\mathrm{th}}} (T_t - T_{\mathrm{amb}}) + \frac{P_t \tau_{\mathrm{th}}}{C_{\mathrm{th}}} \big(1 - e^{-s/\tau_{\mathrm{th}}}\big).
+
+Since \tau_{\mathrm{th}} / C_{\mathrm{th}} = R_{\mathrm{th}},
+
+u(s) = e^{-s/\tau_{\mathrm{th}}} (T_t - T_{\mathrm{amb}}) + R_{\mathrm{th}} P_t \big(1 - e^{-s/\tau_{\mathrm{th}}}\big).
+
+B.3 At the interval boundary
+
+Setting s = \Delta t and defining a = e^{-\Delta t/\tau_{\mathrm{th}}},
+
+T_{t+1} - T_{\mathrm{amb}} = a(T_t - T_{\mathrm{amb}}) + R_{\mathrm{th}}(1 - a) P_t. \tag{B.3}
+
+To match the notation of §4.2, write
+
+b = R_{\mathrm{th}}(1 - a), \qquad T_{t+1} - T_{\mathrm{amb}} = a(T_t - T_{\mathrm{amb}}) + b P_t. \tag{B.4}
+
+The form in §4.2 uses b(P_t - P_{\mathrm{amb}}) with a separately defined P_{\mathrm{amb}}. These are equivalent under the redefinition
+
+\tilde b = b, \qquad \tilde P_{\mathrm{amb}} = -P_{\mathrm{amb}} \cdot \frac{b}{b} \quad \text{(absorbed into the constant term)},
+
+or, more transparently, by noting that P_{\mathrm{amb}} is the power at which the system would equilibrate at T_{\mathrm{amb}} if it were driven by an external sink—i.e., P_{\mathrm{amb}} = 0 in the standard lumped model. The main text uses P_{\mathrm{amb}} as a reference power for the environment-coupled form; the derivation here uses the standard zero-reference form. Both are consistent with the control-barrier condition (A.1) once the reference is fixed. We state this explicitly to avoid the ambiguity noted in the adversarial review.
+
+Remark B.1 (Reference convention). The recurrence (B.4) has no P_{\mathrm{amb}} term. The main-text recurrence (4.2) includes P_{\mathrm{amb}} because it accounts for a baseline environmental heat load. For the barrier condition (A.1), the reference P_{\mathrm{amb}} cancels when the same convention is used on both sides. We recommend that v0.3.1 fix a single convention (either P_{\mathrm{amb}} = 0, standard, or a declared environmental baseline) and use it throughout. The barrier condition (A.1) is unaffected by the choice as long as it is consistent.
+
+---
+
+Appendix C. Dimensional Analysis
+
+This appendix verifies dimensional consistency of the objective, the recurrence, and the switching condition. Units are SI unless stated.
+
+C.1 Objective terms
+
+Term Symbol Units Check
+Latency L_t s —
+Energy E_t J —
+Thermal-risk potential \Psi(T_t) dimensionless —
+Energy weight \beta s/J [\beta E_t] = \mathrm{s} ✓
+Thermal-risk weight \gamma s [\gamma \Psi] = \mathrm{s} ✓
+Total cost J_t s sum of s-terms ✓
+
+C.2 Thermal recurrence
+
+Term Symbol Units Check
+Temperature T_t K —
+Thermal capacitance C_{\mathrm{th}} J/K —
+Thermal resistance R_{\mathrm{th}} K/W —
+Time constant \tau_{\mathrm{th}} = R_{\mathrm{th}} C_{\mathrm{th}} s \mathrm{K/W} \cdot \mathrm{J/K} = \mathrm{J/W} = \mathrm{s} ✓
+Discrete retention a = e^{-\Delta t/\tau_{\mathrm{th}}} dimensionless ✓
+Discrete gain b = R_{\mathrm{th}}(1-a) K/W ✓
+Power P_t W —
+Product b P_t — K \mathrm{K/W} \cdot \mathrm{W} = \mathrm{K} ✓
+
+C.3 Barrier condition
+
+Right-hand side of (A.1):
+
+P_{\mathrm{amb}} + \frac{(T_{\max} - T_{\mathrm{amb}}) - a(T_t - T_{\mathrm{amb}})}{b}.
+
+Numerator: K. Denominator b: K/W. Ratio: \mathrm{K} / (\mathrm{K/W}) = \mathrm{W}. Added to P_{\mathrm{amb}}: W. ✓
+
+C.4 Switching condition
+
+\phi(T, P) \cdot D_k(T, \mathbf q) > c_k^{\mathrm{REC}}.
+
+Left: dimensionless \cdot s = s. Right: s. ✓
+
+C.5 Perturbation bound
+
+\frac{F_k L_\phi b |P_{\mathrm{REC}} - P_{\mathrm{OFF}}|}{\Pi_{\mathrm{peak}} \phi_{\min}^2}.
+
+Numerator: FLOP \cdot (1/K) \cdot (K/W) \cdot W = FLOP. Denominator: FLOP/s \cdot dimensionless = FLOP/s. Ratio: s. ✓
+
+C.6 Virtual queue
+
+Term Symbol Units Check
+Queue Q_t J energy deficit ✓
+Energy increment E_t J ✓
+Product Q_t E_t \mathrm{J}^2 —
+Weight V \mathrm{J}^2/\mathrm{s} (latency penalty) [V L_t] = \mathrm{J}^2 ✓
+
+C.7 Shadow price
+
+Term Symbol Units Check
+Shadow price \lambda_T s/J marginal cost of thermal headroom ✓
+Effective energy weight \beta + \lambda_T s/J ✓
+Update step \eta_\lambda (s/J)/K [\eta_\lambda (\bar T - T_{\mathrm{ref}})] = \mathrm{s/J} ✓
+
+---
+
+Appendix D. Timescale Calculation — Worked Example
+
+This appendix makes the timescale conclusion of §7.2 quantitative with a worked example. The parameters are illustrative and are not claimed to represent any specific accelerator.
+
+D.1 Parameters
+
+Parameter Symbol Value Units
+Scheduling interval \Delta t 10^{-3} s
+Thermal time constant \tau_{\mathrm{th}} 10 s
+Thermal capacitance C_{\mathrm{th}} 10 J/K
+Thermal resistance R_{\mathrm{th}} 1 K/W
+Power difference \( P_{\mathrm{REC}} - P_{\mathrm{OFF}} )
+Lipschitz constant L_\phi 0.05 1/K
+Minimum throughput \phi_{\min} 0.5 —
+Peak throughput \Pi_{\mathrm{peak}} 10^{15} FLOP/s
+Block work F_k 10^{12} FLOP
+
+D.2 Computation
+
+Discrete gain. Since \Delta t / \tau_{\mathrm{th}} = 10^{-4} \ll 1,
+
+a = e^{-\Delta t/\tau_{\mathrm{th}}} \approx 1 - 10^{-4}, \qquad b = R_{\mathrm{th}}(1 - a) \approx \frac{\Delta t}{C_{\mathrm{th}}} = \frac{10^{-3}}{10} = 10^{-4}\ \mathrm{K/W}.
+
+Thermal perturbation.
+
+\delta T = b |P_{\mathrm{REC}} - P_{\mathrm{OFF}}| \approx 10^{-4} \cdot 100 = 10^{-2}\ \mathrm{K}.
+
+Recomputation-cost perturbation bound.
+
+|\Delta c_{\mathrm{next}}| \le \frac{F_k L_\phi b |\Delta P|}{\Pi_{\mathrm{peak}} \phi_{\min}^2} = \frac{10^{12} \cdot 0.05 \cdot 10^{-4} \cdot 100}{10^{15} \cdot 0.25}.
+
+Numerator: 10^{12} \cdot 0.05 \cdot 10^{-4} \cdot 100 = 5 \times 10^{8}. Denominator: 2.5 \times 10^{14}. Ratio:
+
+|\Delta c_{\mathrm{next}}| \le 2 \times 10^{-6}\ \mathrm{s}.
+
+D.3 Interpretation
+
+The next-step recomputation-cost perturbation is at most 2 microseconds under these parameters. For comparison, the nominal recomputation time is
+
+c_k^{\mathrm{REC}} = \frac{F_k}{\Pi_{\mathrm{peak}}} = \frac{10^{12}}{10^{15}} = 10^{-3}\ \mathrm{s} = 1\ \mathrm{ms}.
+
+The thermal perturbation is therefore 0.2% of the nominal recomputation time. This is the quantitative basis for the negative T3 prediction: per-block thermal switching is negligible at millisecond scheduling intervals against second-scale thermal constants.
+
+D.4 When does the bound become non-negligible?
+
+The bound scales as \Delta t / C_{\mathrm{th}}. It becomes comparable to c_k^{\mathrm{REC}} when
+
+\frac{F_k L_\phi |\Delta P|}{\Pi_{\mathrm{peak}} \phi_{\min}^2} \cdot \frac{\Delta t}{C_{\mathrm{th}}} \sim \frac{F_k}{\Pi_{\mathrm{peak}}},
+
+i.e., when
+
+\Delta t \sim \frac{C_{\mathrm{th}} \phi_{\min}^2}{L_\phi |\Delta P|}.
+
+With the parameters above, \Delta t \sim 10 \cdot 0.25 / (0.05 \cdot 100) = 0.5\ \mathrm{s}. This is comparable to \tau_{\mathrm{th}} = 10\ \mathrm{s}, confirming that the per-block thermal signal becomes relevant only at sub-second to second timescales—i.e., at the slow timescale of the two-timescale decomposition, not the fast per-block timescale.
+
+D.5 Caveat
+
+The example uses L_\phi = 0.05\ \mathrm{K}^{-1} and \Delta P = 100\ \mathrm{W}, which are illustrative. Real accelerators may have different values. The scaling \Delta t / C_{\mathrm{th}} is structural and does not depend on the specific parameters; the magnitude does. The falsification protocol of §13.3 is designed to measure \Delta T_k directly and test whether the prediction holds for a specific hardware–workload pair.
+
+---
+
+Appendix E. Two-Timescale Shadow-Price Update — Stability Sketch
+
+This appendix sketches what would be needed to prove convergence of the shadow-price update (12). No convergence proof is provided in v0.3; the sketch is included to identify the assumptions a proof would require.
+
+E.1 Update rule
+
+\lambda_{T, t+1} = \big[\lambda_{T, t} + \eta_\lambda (\bar T_t - T_{\mathrm{ref}})\big]^+, \tag{E.1}
+
+where \bar T_t is a windowed average temperature over the slow timescale \tau_{\mathrm{th}}, T_{\mathrm{ref}} is a reference temperature (e.g., T_{\mathrm{th}} or a fraction of T_{\max}), and \eta_\lambda > 0 is a step size.
+
+E.2 Fixed-point analysis
+
+A fixed point \lambda_T^* satisfies
+
+\lambda_T^* = \big[\lambda_T^* + \eta_\lambda (\bar T(\lambda_T^*) - T_{\mathrm{ref}})\big]^+.
+
+If \lambda_T^* > 0, then \bar T(\lambda_T^*) = T_{\mathrm{ref}}. If \lambda_T^* = 0, then \bar T(0) \le T_{\mathrm{ref}}.
+
+E.3 Sufficient conditions for convergence (sketch)
+
+A Lyapunov argument would require:
+
+1. Monotonicity of \bar T in \lambda_T. Higher shadow price reduces recompute frequency, which reduces average power, which reduces \bar T. This is plausible but must be verified for the specific workload–hardware pair.
+2. Boundedness of \bar T. \bar T_t \in [T_{\mathrm{amb}}, T_{\max}] under the safety constraint.
+3. Step-size condition. For convergence of a stochastic approximation, \eta_\lambda must satisfy the Robbins–Monro conditions \sum_t \eta_\lambda(t) = \infty and \sum_t \eta_\lambda(t)^2 < \infty. A constant step size gives convergence to a neighborhood of the fixed point, not the fixed point itself.
+4. Separation of timescales. The slow update must be slow relative to the fast per-block dynamics: \eta_\lambda \ll \Delta t. This is the standard two-timescale stochastic approximation condition.
+5. Feasibility of the fixed point. There must exist \lambda_T^* \ge 0 such that the induced average temperature equals T_{\mathrm{ref}} (or is below T_{\mathrm{ref}} if \lambda_T^* = 0).
+
+E.4 What is not proved
+
+The sketch does not establish:
+
+· That \bar T(\lambda_T) is monotone for any specific system.
+· That a fixed point exists.
+· That the update converges under realistic noise in \bar T_t.
+· That the resulting (\lambda_T^*, \text{fast rule}) pair is optimal for the constrained problem of §2.1.
+
+These are open questions. The two-timescale architecture is therefore a proposed heuristic, not a proved algorithm. This is consistent with the status statement in §16.
+
+---
+
+Appendix F. Mixed Ancestor Cost — Properties
+
+This appendix collects properties of W_{\mathrm{comp}}^{\mathrm{mixed}}(S; \mathbf h, T) that are used or referenced in §8.
+
+F.1 Definition (restated)
+
+W_{\mathrm{comp}}^{\mathrm{mixed}}(S; \mathbf h, T) = \sum_{j \in C(S)} c_j(h_j, T),
+
+with
+
+c_j(h_j, T) =
+\begin{cases}
+0, & h_j = \mathrm{resident}, \\
+\min\!\big(L_j^{\mathrm{OFF,exposed}}, L_j^{\mathrm{REC}}(T)\big), & h_j = \mathrm{offloaded}, \\
+L_j^{\mathrm{REC}}(T), & h_j = \mathrm{absent}.
+\end{cases}
+
+F.2 Fixed-state properties
+
+For fixed (\mathbf h, T):
+
+· Monotone. A \subseteq B \Rightarrow W_{\mathrm{comp}}^{\mathrm{mixed}}(A) \le W_{\mathrm{comp}}^{\mathrm{mixed}}(B). (Proof: Appendix A.6.)
+· Submodular. W_{\mathrm{comp}}^{\mathrm{mixed}} satisfies the submodularity inequality. (Proof: Appendix A.6.)
+· Non-negative. W_{\mathrm{comp}}^{\mathrm{mixed}}(S) \ge 0 for all S.
+
+F.3 State-dependence
+
+When \mathbf h or T varies, the weights c_j(h_j, T) vary. In particular:
+
+· Residency reduces cost. c_j(\mathrm{resident}, T) = 0 \le c_j(\mathrm{offloaded}, T) \le c_j(\mathrm{absent}, T). Keeping ancestors resident reduces restoration cost, at the expense of HBM capacity (§2.3).
+· Temperature increases recomputation cost. \partial L_j^{\mathrm{REC}} / \partial T \ge 0 because \phi is non-increasing in T. Higher temperature therefore increases c_j(\mathrm{absent}, T) and may increase c_j(\mathrm{offloaded}, T) when the minimum in (17) switches from offloading to recomputation.
+
+F.4 Capacity coupling
+
+The residency decision \mathbf h is subject to
+
+\sum_{k \in \mathcal K} m_k \mathbf 1[h_k = \mathrm{resident}] \le M_{\mathrm{HBM}}.
+
+This couples residency across blocks and prevents per-block optimization. The joint problem is to choose (S, \mathbf h) minimizing W_{\mathrm{comp}}^{\mathrm{mixed}}(S; \mathbf h, T) plus any retention cost, subject to capacity and safety constraints.
+
+F.5 Open problem
+
+As noted in Remark A.7, the joint (S, \mathbf h) problem is not covered by the classical submodular greedy guarantee. A rigorous analysis would require either:
+
+· A relaxation. Allow fractional residency \rho_k \in [0, 1] with capacity \sum_k m_k \rho_k \le M_{\mathrm{HBM}}, and analyze the convex relaxation.
+· A specialized algorithm. Exploit the DAG structure and the capacity constraint to design an algorithm with provable approximation.
+· An empirical evaluation. Compare greedy joint heuristics against the relaxation bound.
+
+None of these is provided in v0.3. The joint problem is stated but not solved.
+
+---
+
+Appendix G. Assumptions Registry
+
+This appendix collects all assumptions made in the main text and appendices in a single numbered list. Each assumption is referenced by its identifier in the relevant proof or discussion.
+
+G.1 Thermal model
+
+· G1. The thermal system is lumped and scalar: one temperature T_t represents the accelerator. (§4.1)
+· G2. Thermal parameters C_{\mathrm{th}}, R_{\mathrm{th}} are constant over the operating range. (§4.1)
+· G3. Power is constant over each scheduling interval (zero-order hold). (§4.2)
+· G4. The disturbance w_t is bounded, or a chance constraint is used. (§4.4)
+· G5. A viability kernel exists: there is a nonempty safe set closed under some admissible action for all bounded disturbances. (§4.4)
+· G6. Firmware enforces T \le T_{\max} independently; the scheduler's role is to avoid the throttling region. (§4.3, Remark)
+
+G.2 Throttling and cost model
+
+· G7. Effective throughput is \phi(T, P) \Pi_{\mathrm{peak}} with \phi \in [\phi_{\min}, 1]. (§5.1)
+· G8. \phi is non-increasing in T and P over the active domain. (§5.1)
+· G9. \phi(T, P) is L_\phi-Lipschitz in T over the active domain. (§7.1)
+· G10. The hinge form (23) is illustrative; actual \phi requires hardware identification. (§5.1)
+· G11. L_k^{\mathrm{REC}}(T) = F_k / (\phi(T, P) \Pi_{\mathrm{peak}}) is an approximation; actual recomputation time may depend on additional factors. (§5.2)
+· G12. L_k^{\mathrm{OFF,exposed}} = \max(0, W_k - O_k) is an approximation; actual overlap depends on scheduling and DMA. (§5.3)
+
+G.3 State and dynamics
+
+· G13. The state s_t = (T_t, \mathbf h_t, \mathbf z_t, \mathbf q_t) is sufficient for a Markov representation. (§3.1)
+· G14. The transition F(s_t, a_t, w_t) is well-defined and measurable. (§3.2)
+· G15. External disturbances w_t are exogenous (not controlled by the scheduler). (§3.2)
+
+G.4 Objective and constraints
+
+· G16. The scalarized objective J_t = L_t + \beta E_t + \gamma \Psi(T_t) is used for myopic comparison; the constrained formulation is used for the Bellman problem. The two are not assumed equivalent. (§2.1)
+· G17. The hard constraint T_t \le T_{\max} is enforced through \mathcal A(s_t), not through a penalty. (§9.2)
+· G18. Energy is bounded per interval by E_{\mathrm{budget}} in the virtual-queue formulation. (§10.1)
+· G19. The virtual queue has units of energy; V has units of \mathrm{J}^2/\mathrm{s} for latency penalty. (§10.2)
+
+G.5 Dependency structure
+
+· G20. The prefix dependency structure is a DAG G = (\mathcal K, \mathcal E). (§8.1)
+· G21. Ancestor closure is C(S) = S \cup \mathrm{Anc}(S), and C(A \cup B) = C(A) \cup C(B). (§8.1)
+· G22. Work weights f_j > 0 are fixed per ancestor for the fixed-state submodularity result. (§8.2)
+· G23. For the mixed cost, c_j(h_j, T) \ge 0 and depends on residency and temperature. (§8.4)
+
+G.6 Switching and identifiability
+
+· G24. The myopic-\Psi convention is used in Proposition 1; the next-state convention is used in the Bellman recursion. (§6.1)
+· G25. D_k(T_t, \mathbf q_t) > 0 and \phi(T_t, P_{\mathrm{REC}}) > 0 in Proposition 1. (§6.2)
+· G26. The closed-form switching temperature (25) is valid only when D_k is approximately constant on the active domain. (§11.3)
+· G27. Empirical identifiability requires sufficient observations; mathematical interiority does not imply practical identifiability. (§11.4)
+
+G.7 Two-timescale architecture
+
+· G28. The slow shadow-price update (12) operates on timescale \tau_{\mathrm{th}}; the fast rule operates on \Delta t. (§12.1)
+· G29. The slow update has a fixed point \lambda_T^* \ge 0. (Appendix E)
+· G30. The induced average temperature \bar T(\lambda_T) is monotone in \lambda_T. (Appendix E)
+
+G.8 Prediction and falsification
+
+· G31. The negative T3 prediction (\Delta T_k negligible) is stated before empirical work. (§7.2, §13.3)
+· G32. If T3 is refuted, the per-block formulation of §6 is revisited. (§14)
+
+---
+
+Appendix H. Falsification Protocol — Detailed Test Specifications
+
+This appendix specifies the four tests of §13 in operational detail. The specifications are designed so that a negative result is informative and a positive result is not attributable to confounds.
+
+H.1 Test T1: Mathematical consistency
+
+Objective. Verify that all equations are dimensionally consistent, all parameters are positive and bounded, and all constraints are feasible.
+
+Procedure.
+
+1. Check every equation against the dimensional table of Appendix C.
+2. Verify C_{\mathrm{th}} > 0, R_{\mathrm{th}} > 0, \tau_{\mathrm{th}} > 0, \phi_{\min} \in (0, 1].
+3. Verify that the recurrence (4.2) maps \mathbb R \times \mathbb R_{\ge 0} to \mathbb R.
+4. Verify that \mathcal A(s) is non-empty under G4–G5.
+5. Verify that C(A \cup B) = C(A) \cup C(B) for the specific DAG used.
+6. Verify that all three branches of (17) are non-negative.
+
+Pass criterion. All checks pass.
+
+Failure indicates. A modelling defect that must be corrected before empirical work.
+
+H.2 Test T2: I/O overlap sensitivity
+
+Objective. Determine whether the switching region of Proposition 1 persists when offloading overlaps with useful computation.
+
+Procedure.
+
+1. Measure L_k^{\mathrm{OFF,isolated}} and L_k^{\mathrm{OFF,exposed}} for representative KV block sizes and interconnect bandwidths.
+2. Compute D_k(T, \mathbf q) under both conventions.
+3. Check whether there exists T \in [T_{\mathrm{amb}}, T_{\max}] such that \phi(T) D_k(T, \mathbf q) > c_k^{\mathrm{REC}} holds under the isolated convention but fails under the exposed convention (or vice versa).
+4. If the switching region is empty under the exposed convention, report this as a negative T2 result.
+
+Pass criterion (for the framework). The switching region is non-empty under the exposed convention for at least one realistic operating point.
+
+Failure indicates. The thermal contribution is masked by I/O overlap and the framework should be narrowed.
+
+Note. This is an existential test: if the switching region is empty under exposed overlap, the thermal contribution is second-order at best, regardless of the mathematical validity of the propositions.
+
+H.3 Test T3: Thermal identifiability and timescale prediction
+
+Objective. Measure \Delta T_k = T_{t+1}^{\mathrm{REC}} - T_{t+1}^{\mathrm{OFF}} under matched workloads and test the prediction of §7.2.
+
+Procedure.
+
+1. Construct a matched-workload experiment: same request sequence, same admission, same service-level constraints, two policies differing only in the restoration action for a designated block k.
+2. Measure T_t at high frequency (at least 10 \times the scheduling interval) for both policies.
+3. Compute \Delta T_k as the difference in post-action temperature.
+4. Compare \Delta T_k against the predicted order b |\Delta P| \approx (\Delta t / C_{\mathrm{th}}) |\Delta P|.
+5. Compute the induced recomputation-cost difference \Delta c_{\mathrm{next}} and compare against the bound (11).
+
+Pass criterion (for the prediction). |\Delta T_k| is within an order of magnitude of the predicted value and |\Delta c_{\mathrm{next}}| / c_k^{\mathrm{REC}} < 1\%.
+
+Failure indicates. The timescale prediction is wrong; the per-block formulation must be revisited.
+
+Pre-registration. The prediction |\Delta T_k| = O(\Delta t / C_{\mathrm{th}} \cdot |\Delta P|) and the threshold |\Delta c_{\mathrm{next}}| / c_k^{\mathrm{REC}} < 1\% are stated before the experiment. A negative result (prediction confirmed) is the expected outcome; a positive result (prediction refuted) is a significant finding that would justify the per-block formulation.
+
+H.4 Test T4: Scheduling comparison
+
+Objective. Compare four policies under equivalent constraints.
+
+Policies.
+
+1. Memory-only. Retain/offload/recompute based on HBM capacity and nominal cost; no thermal state.
+2. Latency-aware. Include exposed latency in the decision; no thermal state.
+3. Latency-and-energy-aware. Include latency and energy; no thermal state.
+4. Thermal-state-aware (two-timescale). Include the slow shadow price \lambda_T and the fast per-block rule.
+
+Procedure.
+
+1. Run all four policies on the same hardware, workload, admission, and service-level constraints.
+2. Measure L_{\mathrm{p50}}, L_{\mathrm{p95}}, L_{\mathrm{p99}}, E_{\mathrm{system}}, T_{\mathrm{peak}}, and throughput.
+3. Separate logical KV bytes, physical transfer volume, total HBM traffic, compute energy, transfer energy, and total system energy.
+4. Compute \Delta J_{\mathrm{thermal}} = J_{\text{thermal-state-aware}} - J_{\text{latency-and-energy-aware}} for each metric.
+
+Pass criterion (for the framework). \Delta J_{\mathrm{thermal}} is statistically distinguishable from zero in at least one operational metric without violating the same safety constraints.
+
+Failure indicates. The thermal contribution is negligible under realistic conditions. The framework should be narrowed to the aggregate-duty-cycle regime or retired.
+
+H.5 Null hypothesis and decision rule
+
+H_0: \Delta J_{\mathrm{thermal}} \approx 0, \qquad H_1: \Delta J_{\mathrm{thermal}} \ne 0.
+
+A statistically detectable effect is necessary but not sufficient. The decision rule is:
+
+· Accept H_1 and retain the framework if \Delta J_{\mathrm{thermal}} is statistically distinguishable from zero and improves a specified operational metric (tail latency, energy, or throughput) without violating the same safety constraints.
+· Accept H_0 and narrow or retire the framework if \Delta J_{\mathrm{thermal}} is negligible or if any improvement comes at the cost of a safety violation.
+
+---
+
+Appendix I. Comparison with Related Work
+
+This appendix summarizes the comparison of §15 in tabular form. The table is not exhaustive; it lists the closest works identified in the adversarial search.
+
+Work Action space Thermal state in decision Dependency handling Control formulation Notes
+HotStorage 2026 (Najafizadeh et al.) Restore vs. recompute No Prefix-aware I/O Heuristic Throughput under SLO; no temperature
+KVPR (ACL 2025 Findings) Partial transfer + recompute No Prefix overlap Profiler + scheduler I/O-overlap-aware; no temperature
+CacheFlow (2026) Restore vs. recompute, 3D-parallel No Forward-dependency DP Batch-aware DP Sophisticated DP; no temperature
+ETCInfer (2026) Cooling setpoint, frequency, micro-batch Yes (POMDP) No POMDP Thermal state, but not KV-action level
+throttLL'eM (HPCA 2025) Frequency, instance size Yes (KV-cache projection as input) No Iteration-level control KV-cache informs throttling, not vice versa
+TAWS (SIGEnergy 2025) Placement, batch size, V/f Yes No CPO with safety Thermal-aware, not KV-action level
+HeatCache (2026) Request scheduling Yes (liquid-cooling buffer) No SLO-constrained Cooling-loop-aware
+TAPAS (ASPLOS 2025) VM placement, request routing Yes No Constrained optimization Placement-level thermal awareness
+iTRAP (2025) Task placement Yes No Placement heuristic Heat-intensive task placement
+TM-KV v0.3 Retain/offload/recompute Yes (state-dependent barrier; shadow price) Yes (closure-aware, mixed cost) Bellman + two-timescale Narrow: thermal state in KV restoration decision
+
+Reading of the table. The closest works in action space (HotStorage 2026, KVPR, CacheFlow) do not include thermal state in the decision. The closest works in thermal state (ETCInfer, throttLL'eM, TAWS) do not make the KV restoration action the locus of thermal coupling. TM-KV's narrow contribution is the intersection: thermal state coupled to the KV restoration decision, with a conditional switching condition and a timescale prediction that bounds its practical relevance.
+
+Caveat. This table is based on the adversarial search conducted for v0.2. A complete novelty assessment requires systematic comparison of primary publications, including assumptions, action spaces, thermal models, and objectives. No priority claim is made.
+
+---
+
+Appendix J. Glossary
+
+Term Definition
+KV cache Key–value states stored from previous token processing in autoregressive Transformer inference.
+Retention (R) Keeping a KV block resident in accelerator HBM.
+Offloading (O) Transferring a KV block to host memory or another storage tier.
+Recomputation (C) Reconstructing a KV block by re-running the forward pass.
+Ancestor closure C(S) The set S together with all ancestors of elements of S in the dependency DAG.
+Closure-aware work Computational work to restore all ancestors of a requested set.
+Mixed ancestor cost Per-ancestor cost that depends on residency tier and temperature.
+Control-barrier condition A state-dependent inequality that characterizes actions keeping the next state within a safety set.
+Viability kernel The largest set of states from which some admissible policy keeps the system safe indefinitely.
+Two-timescale control Decomposition into a slow controller (thermal) and a fast controller (per-block).
+Shadow price \lambda_T Marginal cost of thermal headroom, in seconds-equivalent per joule.
+Weighted coverage function A submodular set function that sums non-negative weights of covered elements.
+Submodular A set function f satisfying f(A) + f(B) \ge f(A \cup B) + f(A \cap B) for all A, B.
+Myopic-\Psi convention Evaluating the thermal-risk potential at the current state, so \Delta\Psi_k = 0 in the myopic comparison.
+Next-state-\Psi convention Evaluating the thermal-risk potential at the next state, which depends on the action.
+Exposed latency Latency not hidden by overlapping computation.
+Negative T3 prediction The prediction that per-block \Delta T_k is negligible at millisecond scheduling intervals.
+
+---
+
+Appendix K. Changes from v0.2
+
+This appendix lists the substantive changes from v0.2 to v0.3, cross-referenced to the adversarial review that motivated them.
+
+Change Motivation Location
+D_k(T_t, \mathbf q_t) made explicit; evaluation-time convention for \Psi stated Adversarial review C1: \Delta\Psi_k = 0 at current state §6.1, Proposition 1
+Proposition 2 closed with b and \Delta P; timescale conclusion drawn Adversarial review C2: bound did not close §7.1–7.2, Proposition 2
+Lemma 1 replaced by state-dependent control-barrier condition Adversarial review C3: steady-state threshold is open-loop §4.3, Lemma 1
+Bounded-disturbance and viability assumptions stated Adversarial review P6: one-step feasibility ≠ viability §4.4
+\phi(T, P) with hinge form; \phi(T_{\mathrm{amb}}) = 1 stated Adversarial review C5: \phi should depend on P; exponential throttles at idle §5.1
+Proposition 3 strengthened to monotone submodularity Adversarial review C4: subadditivity is weaker than submodularity §8.2, Proposition 3
+Mixed resident/load/recompute ancestor cost introduced Adversarial review C4: couples §2.3 to §8 §8.4
+Two-timescale architecture proposed Adversarial review P2: shadow-price decomposition §12
+Negative T3 prediction stated before empirical work Adversarial review C2: predicted outcome §7.2, §13.3
+Units of Q_t E_t and V stated Adversarial review minor point §10.2
+L^{\mathrm{OFF,exposed}} used in Proposition 1 Adversarial review minor point §5.3, §6.1
+Symbol table added Editorial review §2.4
+Typographical defects fixed (missing relation signs, set braces, closure homomorphism) Editorial review Throughout
+Appendices added Editorial review A–K
+
+Bibliography
+
+Cluster 1 — KV-Cache Restoration vs. Recomputation (Action Space)
+
+These are the works that define the restore–recompute decision without thermal coupling. They establish the baseline against which TM-KV’s thermal contribution is measured.
+
+1.1 Najafizadeh, A., Tarasov, V., Merenstein, A., Zhu, Y., & Zadok, E. (2026). LLM KV-cache: To Restore or To Recompute, That Is the Question. Proceedings of the 18th ACM Workshop on Hot Topics in Storage and File Systems (HotStorage ’26). ACM. https://dl.acm.org/doi/10.1145/3837053.3837336 
+
+Role: The closest direct precedent for the restore-vs-recompute action space. Formulates the trade-off as depending on “storage bandwidth, interconnect performance, workload characteristics, context length, and service-level objectives (SLOs)” and presents an I/O-aware policy achieving a 10× improvement over static policies. Temperature is absent from its decision variables. TM-KV’s Proposition 1 is the thermal extension of this decision boundary. Cited in §1.2, §6, §15, Appendix I.
+
+1.2 Reload or Recompute? A Calibrated Rule for KV-Cache Reuse Across Commodity GPUs. (2026). Zenodo. https://zenodo.org/records/... 
+
+Role: Derives a break-even bandwidth rule for time-to-first-token (TTFT) that includes resident-cache continuation, fixed overhead, and CPU/transfer costs. This is the non-thermal analogue of TM-KV’s threshold \phi(T) D_k(T) > c_k^{\mathrm{REC}}: both are break-even conditions, but the calibrated rule holds bandwidth and compute fixed while TM-KV lets compute throughput vary with T. Cited in §5.3, §6.2 (Remark on isolated offloading), Appendix I.
+
+1.3 CacheFlow: A Restoration Planner for LLM Inference (2026). arXiv:2604.25080. 
+
+Role: The most technically sophisticated dependency-aware restoration planner identified. Treats restoration as a 3D-parallel execution problem over tokens, layers, and GPUs, using batch-aware dynamic programming to jointly decide “what to recompute and what to load.” Its cost model explicitly overlaps recomputation and transfer, with restoration finishing when the slower resource completes. It assumes recomputation time is agnostic to content and does not model throughput as a function of thermal state. TM-KV’s §8 (dependency-aware restoration) is the thermal-and-residency-coupled counterpart to CacheFlow’s DP. Cited in §8, §15, Appendix I.
+
+1.4 KVPR: Efficient LLM Inference with I/O-Aware Partial KV Cache Recomputation. (2025). Findings of ACL 2025. 
+
+Role: The strongest I/O-overlap-aware partial-recomputation baseline. The CPU transfers a partial KV set while the GPU begins recomputing the remainder, with a profiler and scheduler optimizing the compute–communication split. Its objective is exposed latency and throughput; thermal state is not part of the control problem. Cited in §5.3, §13.2 (Test T2), Appendix I.
+
+1.5 Kwon, W., Li, Z., Zhuang, S., Sheng, Y., Zheng, L., Yu, C. H., Gonzalez, J. E., Zhang, H., & Stoica, I. (2023). Efficient Memory Management for Large Language Model Serving with PagedAttention. Proceedings of the 29th ACM Symposium on Operating Systems Principles (SOSP ’23). 
+
+Role: The foundational KV-cache memory management system (vLLM). Introduces PagedAttention, which eliminates memory fragmentation and enables flexible block allocation. TM-KV’s HBM capacity constraint (§2.3) and its residency state \mathbf h_t (§3.1) presuppose a paged or block-based KV-cache manager of this type. Cited in §2.3, §3.1 (as the architectural substrate for the residency state).
+
+1.6 Breaking Memory Wall for Fast Edge LLM Inference Using Contextual Sparsity. (2026). IEEE Transactions on Mobile Computing. 
+
+Role: Documents that when KV-cache demand exhausts the allocated region, systems “must resort to high-latency fallbacks (e.g., KV cache offloading, recomputation, or neuron swapping).” Provides the empirical motivation for why the restore–recompute decision arises at all. Cited in §1.1.
+
+---
+
+Cluster 2 — Thermal-Aware LLM Inference Scheduling (Thermal State, Different Action Spaces)
+
+These are the works that include thermal state in the decision, but at a different action-space layer (frequency, cooling setpoint, placement, batch size). They establish that TM-KV’s narrow contribution is not thermal-aware scheduling per se, but the coupling of thermal state to the KV restoration action.
+
+2.1 Lu, R., et al. (2026). HeatCache: Thermal-aware Energy-efficient LLM Inference Scheduling for Chassis-level Liquid Cooling in Sustainable Edge Server Rooms. arXiv:2609.12449.
+
+Role: Treats AIO liquid-cooling loops as a “temporary heat buffer,” schedules requests to minimize energy subject to thermal safety and SLO constraints, and reports 18.0% compute-energy reduction and 81.7% thermal-throttle reduction. Action space: request scheduling and cooling setpoint, not KV restoration. Cited in §1.2, §15, Appendix I.
+
+2.2 Lu, R., et al. (2026). ETCInfer: An Energy-efficient Thermal-aware Cooling-joint Scheduler for LLM Inference in AI Datacenters. arXiv:2609.15230.
+
+Role: The closest formal cousin to TM-KV’s Bellman formulation. Models joint cooling–computing control as a partially observable Markov decision process, with physics-informed models estimating hidden thermal states and time-to-throttle, and selects CRAC setpoints, GPU frequency, and micro-batch size. Action space: cooling setpoint, frequency, micro-batch — not restore/offload/recompute. This is the key comparison for showing that thermal state in a discrete-time control formulation is not itself novel; the novelty is the action space. Cited in §3.2 (MDP interpretation), §9.1 (Bellman recursion), §15, Appendix I.
+
+2.3 Lu, R., & Wang, D. (2025). A Thermal-Aware Workload Scheduler for High-Performance LLM Inference in Cooling-Regulated Datacenters. ACM SIGEnergy Energy Informatics Review. https://dl.acm.org/doi/abs/10.1145/3757892.3757906 
+
+Role: Shows that existing schedulers in cooling-regulated datacenters can increase thermal-throttling probability by 10× and degrade performance by up to 34.2%, and proposes TAWS using GPU voltage and frequency. Cited in §1.2, §15, Appendix I.
+
+2.4 Lin, H.-Y., et al. (2026). GreenDynaMix: Thermal-Aware Dynamic Mixed-Precision MoE LLM Inference Systems. arXiv:2611.31737.
+
+Role: Jointly integrates a DVFS-based thermal manager with a dynamic precision-tuning throughput compensator. Demonstrates that thermal management at the frequency/precision layer is active and mature. Cited in §15 (to demarcate action spaces), Appendix I.
+
+2.5 AMBER: Thermal-Aware Spatio-Temporal Scheduling for Edge LLM Inference on 3D DRAM-on-NPU Systems. (2026). IEEE. 
+
+Role: Thermal-aware spatio-temporal scheduling for 3D DRAM-on-NPU; improves throughput by 22.9–56.2% and reduces peak temperatures by 11.1–15.3 K. Included to show that thermal-aware scheduling is a crowded space at the placement/architecture layer. Cited in §15.
+
+2.6 Power and Thermals. NVIDIA Vera-Rubin NVL72 Performance Tuning Guide. https://docs.nvidia.com/dccpu/vera-mn-perf-tuning-guide/power-thermals.html 
+
+Role: Vendor documentation confirming that power capping and thermal throttling are both active control mechanisms on production accelerators, and that HBM clock tuning is workload-dependent. This directly supports TM-KV’s decision to model \phi(T, P) rather than \phi(T) alone (§5.1, Assumption G7–G8). Cited in §5.1, §4.3 (Remark on firmware), Appendix C.
+
+2.7 Hardware/Software Environment for Performance Measurements — GPU Power Consumption and Power Throttling. NVIDIA Documentation. 
+
+Role: States that “power throttling occurs when the average GPU power consumption reaches the power limit,” and that the driver throttles clock frequency to stay below the limit. This is the hardware basis for the endogenous power remark in §4.3 (Remark A.2): when the scheduler’s action affects power, it affects the throttling regime. Cited in §4.3, §5.1.
+
+2.8 The Illusion of Power Capping in LLM Decode: A Phase-Aware Energy Characterisation Across Attention Architectures. (2026). arXiv. 
+
+Role: Demonstrates that power capping alone does not reliably deliver energy savings during LLM decode, and that firmware imposes its own clock limits. This supports TM-KV’s caution that firmware already enforces T \le T_{\max} and that the scheduler’s thermal contribution is at the margin (Lemma 1 Remark, §4.3). Cited in §4.3, §14 (Limitation 7).
+
+---
+
+Cluster 3 — Discrete-Time Safety and Control-Barrier Functions
+
+These works supply the mathematical machinery for Lemma 1 (the state-dependent control-barrier condition) and the safety assumptions of §4.4.
+
+3.1 Ames, A. D., Xu, X., Grizzle, J. W., & Tabuada, P. (2017). Control Barrier Function Based Quadratic Programs for Safety Critical Systems. IEEE Transactions on Automatic Control, 62(8), 3861–3876. 
+
+Role: The foundational continuous-time CBF reference. TM-KV’s Lemma 1 is the discrete-time scalar specialization of the CBF inequality for the thermal recurrence. Cited in §4.3 (as the general framework), Appendix A.1.
+
+3.2 Breeden, J., Garg, K., & Panagou, D. (2022). Control Barrier Functions in Sampled-Data Systems. IEEE Control Systems Letters, 6, 367–372. 
+
+Role: Establishes robust set invariance for sampled-data systems with zero-order-hold controllers and state uncertainty, without explicitly computing control invariant sets. This is the closest formal precedent for TM-KV’s use of a zero-order-hold thermal recurrence with a state-dependent barrier. Cited in §4.3, Appendix A.1.
+
+3.3 Marvi, Z., Bullo, F., & Alleyne, A. G. (2026). Discrete Control Barrier Proximal Dynamics: Quantized Multi-Actuator and Sampled-Data Systems. Automatica, 193, 113244. 
+
+Role: Develops discrete-time CBF proximal dynamics (D-CBPD) for sampled-data systems, validated on thermal management of a battery pack with cooling fans. This is a direct precedent for applying discrete-time barrier conditions to thermal safety, and it supports the claim that TM-KV’s Lemma 1 is a standard, not novel, safety formulation — the novelty is in the action space. Cited in §4.3, §15.
+
+3.4 Safety of Sampled-Data Systems with Control Barrier Functions via Approximate Discrete Time Models. (2022). arXiv / Caltech Authors.
+
+Role: Proposes Sampled-Data Control Barrier Functions (SD-CBFs) and relates them to practical safety for sampled-data systems. Provides the theoretical bridge between continuous-time thermal dynamics and the discrete-time barrier condition of Lemma 1. Cited in §4.3, Appendix A.1.
+
+3.5 A Novel Safety-Aware Energy Tank Formulation Based on Control Barrier Functions. (2024). NSTL. 
+
+Role: Uses CBFs to enforce both passivity (energy constraints) and power limits. Relevant to TM-KV’s joint treatment of the thermal safety constraint (Lemma 1) and the energy budget (§10). Cited in §4.3, §10.2.
+
+3.6 Robust Controlled Invariance (definition). Zenodo. 
+
+Role: States the definition of robust controlled invariance and the barrier condition with an uncertainty reserve \rho_j. This is the formal basis for TM-KV’s viability-kernel assumption (G5) and the bounded-disturbance or chance-constraint treatment in §4.4. Cited in §4.4, Appendix G (G4–G5).
+
+---
+
+Cluster 4 — Two-Timescale and Hierarchical Thermal Control
+
+These works support the timescale conclusion of §7.2 and the two-timescale architecture of §12.
+
+4.1 D3T: Dual-Timescale Optimization of Task Scheduling and Thermal Management for Energy Efficient Geo-Distributed Data Centers. (2026). IEEE Transactions on Parallel and Distributed Systems, 37(1), 230–246. 
+
+Role: A dual-timescale DRL framework: fast timescale schedules tasks (DQN), slow timescale regulates cooling (QMIX). Explicitly motivated by “mismatched time constants” between task scheduling and thermal dynamics. This is direct precedent for TM-KV’s slow-shadow-price / fast-per-block decomposition. Cited in §7.2, §12.1, Appendix I.
+
+4.2 Multi-Timescale Workload-Thermal Coordinated Control for AI Data Centers via Offline Multi-Agent Reinforcement Learning. (2026). IEEE. 
+
+Role: Models workload allocation and air-handling regulation as a multi-timescale cooperative Dec-POMDP, explicitly addressing the “timescale discrepancy between rapid workload-side heat generation and slow thermal dynamics.” Reports zero thermal-violation rate and 19.4% cooling-energy reduction. Cited in §7.2, §12.1.
+
+4.3 Multi-Time Scale Optimization Scheduling of Data Center Considering Workload Shift and Refrigeration Regulation. (2026). ScienceDirect. 
+
+Role: Derives a time-varying temperature model coupled to refrigeration power and proposes a two-stage, multi-timescale optimization. Supports the claim that thermal inertia justifies a slow control layer. Cited in §7.2, §12.1.
+
+4.4 A Theoretical Framework for Virtual Power Plant Integration with Gigawatt-Scale AI Data Centers: Multi-Timescale Control and Stability Analysis. (2026). arXiv / ar5iv. 
+
+Role: Proposes a four-layer hierarchical control architecture spanning 100 μs to 24 h, with a stochastic characterization of GPU thermal–power coupling for liquid-cooled systems. Provides the broader systems context for why thermal control is inherently multi-timescale. Cited in §7.2, §12.1.
+
+4.5 D3T and Multi-Timescale Workload-Thermal Coordinated Control (already listed above) are the two strongest precedents for the claim that the per-block thermal signal is second-order and the aggregate duty cycle is first-order. The timescale conclusion of §7.2 is essentially the LLM-inference-specific specialization of the timescale-discrepancy argument in these works.
+
+---
+
+Cluster 5 — Submodular Optimization and Greedy Guarantees
+
+These works supply the submodularity result of Proposition 3 and the greedy guarantee cited in Appendix A.5.
+
+5.1 Nemhauser, G. L., Wolsey, L. A., & Fisher, M. L. (1978). An Analysis of Approximations for Maximizing Submodular Set Functions — I. Mathematical Programming, 14(1), 265–294.
+
+Role: The classical result that the greedy algorithm achieves a (1 - 1/e)-approximation for monotone submodular maximization under a cardinality constraint, and that no polynomial-time algorithm can do better in the value-oracle model. TM-KV’s Proposition 3 shows W_{\mathrm{comp}} is monotone submodular; Appendix A.5 cites this theorem for the greedy guarantee. Cited in §8.2, Appendix A.5, Appendix E.
+
+5.2 Nemhauser, G. L., Wolsey, L. A., & Fisher, M. L. (1978). An Analysis of Approximations for Maximizing Submodular Set Functions — II. Mathematical Programming Study, 8, 73–87.
+
+Role: The companion paper, with additional worst-case bounds and the matroid-optimization generalization. Included because TM-KV’s joint (\mathbf h, a) problem (Remark A.7) is not a pure cardinality-constrained submodular problem, and the matroid generalization is the relevant boundary. Cited in Appendix A.7 (as the scope limit of the greedy guarantee).
+
+5.3 Deterministic (1/2 + \epsilon)-Approximation for Submodular Maximization over a Matroid. (2026). ACM. 
+
+Role: Shows that Fisher–Nemhauser–Wolsey’s greedy gives a 1/2-approximation for matroid constraints, and that no polynomial-time algorithm can exceed 1 - 1/e in the value-oracle model. Relevant to the joint residency-and-request problem of Appendix A.7, which has a capacity constraint (matroid-like) rather than a pure cardinality constraint. Cited in Appendix A.7.
+
+5.4 An Analysis of Approximations for Maximizing Submodular Set Functions — I (ACM DL version). 
+
+Role: The ACM DL record of the same result, confirming publication and the (1 - 1/e) limiting value. Cited in Appendix A.5 for bibliographic completeness.
+
+---
+
+Cluster 6 — Lyapunov Optimization and Virtual Queues
+
+These works supply the virtual energy queue of §10 and the stability assumptions in Appendix E.
+
+6.1 Neely, M. J. (2010). Stochastic Network Optimization with Application to Communication and Queueing Systems. Morgan & Claypool (Synthesis Lectures on Learning, Networks, and Algorithms).
+
+Role: The foundational text for Lyapunov drift and drift-plus-penalty optimization in stochastic queueing networks. TM-KV’s virtual energy queue Q_{t+1} = \max(0, Q_t + E_t - E_{\mathrm{budget}}) and the drift-plus-penalty objective V L_t + Q_t E_t (§10.1) are direct applications of Neely’s framework. The stability and feasibility assumptions of §10.2 are the standard assumptions of this literature. Cited in §10.1, §10.2, Appendix G (G18–G19).
+
+6.2 Younesi, A., Shabrang Maryan, A., Oustad, E., Najafabadi Samani, Z., & Ansari, M. (2025). Splitwise: Collaborative Edge–Cloud Inference for LLMs via Lyapunov-Assisted DRL. ACM. https://dl.acm.org/doi/full/10.1145/3773274.3774267 
+
+Role: The closest LLM-specific application of Lyapunov drift-plus-penalty. Uses a drift-plus-penalty reward that “balances immediate performance with queue stability,” with a Lyapunov critic that evaluates long-term stability. This is the direct precedent for TM-KV’s §10: the virtual-queue formulation is not novel, but its application to the KV-restoration decision (rather than edge–cloud partitioning) is the narrow extension. Cited in §10.1, §10.2, Appendix I.
+
+6.3 Tang, Z., Sun, Y., Chen, W., Ding, J., & Ai, B. (2026). GELATO: Generative Entropy- and Lyapunov-based Adaptive Token Offloading for Device-Edge Speculative LLM Inference. arXiv:2605.10124. 
+
+Role: An outer drift-plus-penalty loop manages the long-term energy–throughput trade-off, with per-token energy consumption treated as the arrival process and the energy budget as the service rate. Provides a rigorous performance bound on long-term throughput. This is the strongest recent example of Lyapunov optimization applied to LLM inference, and it supports the claim that TM-KV’s virtual queue is a standard, not novel, component. Cited in §10.1, §10.2.
+
+6.4 Stability and Probability 1 Convergence for Queueing Networks via Lyapunov Optimization. (2012). Journal of Applied Mathematics, Article ID 831909. 
+
+Role: Addresses the gap between time-average expectation convergence and pure time-average convergence in Lyapunov optimization. Relevant to §10.2’s caution that “classical Lyapunov guarantees cannot be imported automatically” and that the queue’s convergence properties require careful statement. Cited in §10.2, Appendix E.
+
+---
+
+Cluster 7 — HBM Thermal Constraints and Accelerator Power
+
+These works anchor the physical premise that HBM and logic-die temperatures are coupled and that power density is a first-order constraint.
+
+7.1 Hot Chips 2026 Summary (Part 1). NSTL.
+
+Role: Reports that thermal management has become a primary architectural constraint for HBM, with “local power density and hotspots becoming as important as total power consumption.” This supports TM-KV’s decision to treat T_t as an aggregate reduced-order state (with the limitation acknowledged in §4.1 and §14). Cited in §4.1, §14 (Limitation 1).
+
+7.2 A Hybrid GPU and Processing-Near-Memory Architecture with Shared DRAM for Efficient Prefill–Decode Disaggregation. (2026). arXiv. 
+
+Role: Models the thermal coupling between the GPU core die and the HBM stack, with a peak simulated temperature of ~76°C at 45°C ambient, below the 85°C refresh-safety threshold. This is direct evidence that HBM temperature and logic temperature are coupled and that a scalar thermal model is a simplification. Cited in §4.1, §14 (Limitation 1).
+
+7.3 Hot-Cold Tiering of HBM and High Bandwidth Flash for Agentic LLM Serving. (2026). arXiv.
+
+Role: Shows that agentic KV states have distinct access patterns and that HBM read power is a significant constraint (7.6 kW per 8-GPU node saved by tiering). Supports the premise that KV-cache management and thermal/power management are coupled at the hardware level. Cited in §1.1, §2.3.
+
+7.4 NVIDIA Vera Rubin NVL72 Rack at Hot Chips 2026. ServeTheHome. 
+
+Role: Reports the platform-scale power and HBM specifications (100 MW AI factory, 11 PB HBM4, 800 PB/s memory bandwidth). Included for the system-scale context of why thermal and power constraints are first-order for LLM inference. Cited in §1.1.
+
+---
+
+Cluster 8 — KV-Cache Prefix Sharing and Dependency Structure
+
+These works support the DAG dependency model of §8 and the closure-aware restoration cost.
+
+8.1 KVLite: Efficient LLM Agent Scheduling via Head-Aware KV Sharing. (2026). ACM SIGOPS Annual Technical Conference. 
+
+Role: Documents that “the same text preceded by different system prompts or upstream agent outputs leads to KV cache shifts,” and that mainstream frameworks can only reuse identical prompt prefixes. This is the empirical basis for TM-KV’s decision to model dependencies as a DAG with ancestor closure rather than assuming a linear prefix chain. Cited in §8.1.
+
+8.2 RFC: Dependency-aware Publication and GDS Eviction for Hybrid Cache Management. (2026). GitHub. 
+
+Role: Proposes a shared dependency index that identifies usable recovery points, with a state checkpoint without its history being “unusable.” This is a systems-level instantiation of the same ancestor-closure idea that TM-KV formalizes in §8.1–8.2. Cited in §8.1.
+
+8.3 Infernix — Hybrid Prefix Cache Specification. (2026). GitHub. 
+
+Role: Records each snapshot’s nearest snapshot above it on its path (ancestor) and the snapshots that record it (dependents), and values endpoints against aligned ancestors. This is direct precedent for the closure-aware accounting of §8.2 and the mixed ancestor cost of §8.4. Cited in §8.2, §8.4.
+
+8.4 ToolGap: Hiding KV-Cache Restore Latency During LLM Agent Tool Execution. (2026). Zenodo. 
+
+Role: Shows that if a reusable KV prefix has moved below resident GPU and host cache, restoring it only after the request arrives exposes storage latency on the continuation path. This is the latency-exposure motivation for the exposed-latency model of §5.3 and for the existential Test T2. Cited in §5.3, §13.2.
+
+8.5 ProphetKV: 20% Selective Recomputation, Extending KV Cache Reuse from Prefixes to Arbitrary Blocks. (2026). 
+
+Role: Extends KV-cache reuse beyond identical prefixes to arbitrary blocks via selective recomputation. This is a non-prefix dependency case that TM-KV’s DAG abstraction (§8.1) must accommodate if it is to be general. Cited in §8.1 (as the generality boundary of the prefix-DAG model).
+
+---
+
+Cluster 9 — Foundational Textbooks and General References
+
+These are cited for standard results or definitions and are not part of the narrow contribution.
+
+9.1 Bullo, F. (2024). Contraction Theory for Dynamical Systems (2nd ed.). Kindle Direct Publishing. 
+
+Role: Cited in the discrete-CBF literature for contraction-based safety analysis. Relevant to Appendix E (stability sketch for the shadow-price update), which would require contraction or monotonicity conditions. Cited in Appendix E.
+
+9.2 Neely, M. J. (2010). Stochastic Network Optimization (already listed as 6.1).
+
+9.3 Nemhauser, Wolsey, & Fisher (1978) (already listed as 5.1–5.2).
+
+---
+
+Summary Table — Evidentiary Structure
+
+TM-KV claim Primary supporting reference(s) Nature of support
+Restore-vs-recompute decision exists and is non-trivial 1.1 (HotStorage), 1.2, 1.4 Empirical/analytical, no thermal coupling
+Thermal state matters for LLM inference 2.1–2.8 Empirical, different action spaces
+Discrete-time barrier condition for thermal safety 3.1–3.6 Mathematical, standard CBF theory
+Per-block thermal signal is second-order 4.1–4.5 (timescale discrepancy), §7.2 calculation Inference from two-timescale literature
+Closure-aware work is monotone submodular 5.1–5.4 Mathematical, classical result
+Virtual energy queue is a valid formulation 6.1–6.4 Mathematical, standard Lyapunov theory
+HBM and logic temperatures are coupled 7.1–7.4 Physical/architectural
+KV dependencies form a DAG with shared ancestors 8.1–8.5 Systems-level precedent
+Thermal state flips the restore-vs-recompute choice No direct precedent Narrow, conditional contribution of TM-KV v0.3
+
+---
+
+Coverage Audit
+
+· Cluster 1 (KV action space): 6 entries. The closest direct precedent is 1.1 (HotStorage 2026), which explicitly studies restore-vs-recompute without thermal coupling. 1.3 (CacheFlow) is the closest dependency-aware planner. 1.5 (PagedAttention) is the foundational memory manager.
+· Cluster 2 (thermal scheduling): 8 entries. ETCInfer (2.2) is the closest formal cousin (POMDP with thermal state), but its action space is cooling/frequency/micro-batch. NVIDIA documentation (2.6–2.8) grounds the physical assumptions.
+· Cluster 3 (CBF/safety): 6 entries. Ames (3.1), Breeden (3.2), and Marvi (3.3) supply the discrete-time barrier machinery. None applies it to KV restoration.
+· Cluster 4 (two-timescale): 4 entries. D3T (4.1) and multi-timescale coordinated control (4.2) are the strongest precedents for the timescale conclusion.
+· Cluster 5 (submodular): 4 entries. Nemhauser–Wolsey–Fisher (5.1–5.2) is the classical result; the matroid paper (5.3) marks the boundary of the greedy guarantee for the joint problem.
+· Cluster 6 (Lyapunov): 4 entries. Neely (6.1) is the foundational text; Splitwise (6.2) and GELATO (6.3) are the LLM-specific applications.
+· Cluster 7 (HBM thermal): 4 entries. All are from 2026 and establish that thermal constraints are first-order at the hardware level.
+· Cluster 8 (dependency): 5 entries. All are from 2026 and establish systems-level precedent for closure-aware restoration.
+
+Gaps and honest limitations:
+
+· No direct empirical precedent was found for the claim that temperature flips the restore-vs-recompute preference. This is consistent with TM-KV’s own statement that its contribution is conditional and unestablished (§15). The absence of a precedent is not evidence of novelty; it may mean the effect is too small to have been measured, which is exactly the negative T3 prediction.
+· No peer-reviewed publication was found that derives a switching temperature for the KV restoration decision. The closest analytical work is the calibrated break-even rule (1.2), which holds compute throughput fixed.
+· The timescale conclusion is an inference from the two-timescale literature (Cluster 4), not a direct measurement. Test T3 (§13.3) is designed to test it.
+
